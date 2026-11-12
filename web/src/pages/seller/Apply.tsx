@@ -1,0 +1,128 @@
+import { useState, type ChangeEvent } from 'react';
+import { useNavigate } from 'react-router';
+import { Button, Field, Input, Select, Textarea, TopBar } from '../../components/ui';
+import { useToast } from '../../components/toast';
+import { post } from '../../lib/api';
+import { useAuth } from '../../lib/auth';
+import { CATEGORIES } from '../../lib/format';
+
+type Form = {
+  storeName: string; bio: string; instagram: string; category: string; pan: string; gstin: string;
+  bankAccountName: string; bankAccount: string; bankAccountConfirm: string; bankIfsc: string;
+  pickupName: string; pickupPhone: string; line1: string; city: string; state: string; pincode: string;
+};
+
+/** Field-level problems, mirroring the server's checks so mistakes show before submitting. */
+export function applyProblems(f: Form): Partial<Record<keyof Form, string>> {
+  const p: Partial<Record<keyof Form, string>> = {};
+  if (f.storeName.trim().length < 3) p.storeName = 'At least 3 characters';
+  if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(f.pan)) p.pan = 'Enter a valid PAN, e.g. ABCDE1234F';
+  if (f.gstin && !/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/.test(f.gstin)) p.gstin = 'Enter a valid 15-character GSTIN';
+  if (f.bankAccountName.trim().length < 3) p.bankAccountName = 'Name exactly as on the bank account';
+  if (!/^\d{9,18}$/.test(f.bankAccount)) p.bankAccount = '9-18 digits';
+  else if (f.bankAccountConfirm !== f.bankAccount) p.bankAccountConfirm = 'Account numbers don’t match';
+  if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(f.bankIfsc)) p.bankIfsc = 'Enter a valid IFSC, e.g. HDFC0001234';
+  if (f.pickupName.trim().length < 2) p.pickupName = 'Required';
+  if (!/^[6-9]\d{9}$/.test(f.pickupPhone)) p.pickupPhone = '10-digit mobile number';
+  if (f.line1.trim().length < 3) p.line1 = 'House, street and area';
+  if (f.city.trim().length < 2) p.city = 'Required';
+  if (f.state.trim().length < 2) p.state = 'Required';
+  if (!/^[1-9]\d{5}$/.test(f.pincode)) p.pincode = '6 digits';
+  return p;
+}
+
+const UPPER: (keyof Form)[] = ['pan', 'gstin', 'bankIfsc'];
+const DIGITS: (keyof Form)[] = ['bankAccount', 'bankAccountConfirm', 'pickupPhone', 'pincode'];
+
+export function SellerApply() {
+  const { me, refresh } = useAuth();
+  const nav = useNavigate();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const [tried, setTried] = useState(false);
+  const [f, setF] = useState<Form>({
+    storeName: '', bio: '', instagram: '', category: 'diecast', pan: '', gstin: '',
+    bankAccountName: me?.name ?? '', bankAccount: '', bankAccountConfirm: '', bankIfsc: '',
+    pickupName: me?.address?.name ?? me?.name ?? '', pickupPhone: me?.phone ?? '', line1: me?.address?.line1 ?? '',
+    city: me?.address?.city ?? '', state: me?.address?.state ?? '', pincode: me?.address?.pincode ?? '',
+  });
+  const set = (k: keyof Form) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
+    let v = e.target.value;
+    if (UPPER.includes(k)) v = v.toUpperCase().replace(/\s+/g, '');
+    if (DIGITS.includes(k)) v = v.replace(/\D/g, '');
+    setF((cur) => ({ ...cur, [k]: v }));
+  };
+  const problems = applyProblems(f);
+  const err = (k: keyof Form) => (tried ? problems[k] : undefined);
+
+  const submit = async () => {
+    setTried(true);
+    if (Object.keys(problems).length > 0) {
+      toast({ text: 'Please fix the highlighted fields', tone: 'bad' });
+      return;
+    }
+    setBusy(true);
+    try {
+      await post('/seller/apply', {
+        storeName: f.storeName.trim(), bio: f.bio.trim(), instagram: f.instagram.trim(), category: f.category, pan: f.pan, gstin: f.gstin,
+        bankAccountName: f.bankAccountName.trim(), bankAccount: f.bankAccount, bankIfsc: f.bankIfsc,
+        pickupAddress: { name: f.pickupName.trim(), phone: f.pickupPhone, line1: f.line1.trim(), city: f.city.trim(), state: f.state.trim(), pincode: f.pincode },
+      });
+      await refresh();
+      toast({ text: 'Application submitted! We usually review within 24 hours.', tone: 'good' });
+      nav('/seller');
+    } catch (e: any) {
+      toast({ text: e.message, tone: 'bad' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div>
+      <TopBar title="Sell on Boli" back />
+      <form className="space-y-4 p-4" noValidate onSubmit={(e) => (e.preventDefault(), submit())}>
+        <div className="rounded-2xl border border-brand/40 bg-brand-soft p-4 text-sm">
+          <div className="font-bold">Why sell on Boli?</div>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-white/80">
+            <li>Guaranteed payment: buyers pay before you ship</li>
+            <li>One parcel per buyer per show, with printable packing slips</li>
+            <li>Founding sellers: 0% commission during our launch period</li>
+          </ul>
+        </div>
+        <h2 className="pt-2 font-bold">Your store</h2>
+        <Field label="Store name" error={err('storeName')}><Input value={f.storeName} maxLength={60} onChange={set('storeName')} placeholder="e.g. Diecast Dada" /></Field>
+        <Field label="Main category">
+          <Select value={f.category} onChange={set('category')}>{CATEGORIES.map((c) => <option key={c.id} value={c.id}>{c.emoji} {c.label}</option>)}</Select>
+        </Field>
+        <Field label="Instagram / WhatsApp community link" hint="Helps us verify you faster"><Input value={f.instagram} maxLength={100} onChange={set('instagram')} placeholder="@yourstore" /></Field>
+        <Field label="About your store"><Textarea value={f.bio} maxLength={500} onChange={set('bio')} placeholder="What do you sell? How do you pack?" /></Field>
+
+        <h2 className="pt-2 font-bold">KYC & payouts</h2>
+        <Field label="PAN" error={err('pan')}><Input value={f.pan} onChange={set('pan')} maxLength={10} placeholder="ABCDE1234F" autoCapitalize="characters" /></Field>
+        <Field label="GSTIN (optional)" error={err('gstin')} hint="Needed for most interstate sales. Ask your CA if unsure."><Input value={f.gstin} onChange={set('gstin')} maxLength={15} autoCapitalize="characters" /></Field>
+        <Field label="Account holder name" error={err('bankAccountName')} hint="Payouts go only to an account in your or your business’s name"><Input value={f.bankAccountName} maxLength={100} onChange={set('bankAccountName')} autoComplete="name" /></Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Bank account no." error={err('bankAccount')}><Input value={f.bankAccount} onChange={set('bankAccount')} inputMode="numeric" maxLength={18} autoComplete="off" /></Field>
+          <Field label="IFSC" error={err('bankIfsc')}><Input value={f.bankIfsc} onChange={set('bankIfsc')} maxLength={11} autoCapitalize="characters" /></Field>
+        </div>
+        <Field label="Re-enter account no." error={err('bankAccountConfirm')}><Input value={f.bankAccountConfirm} onChange={set('bankAccountConfirm')} inputMode="numeric" maxLength={18} autoComplete="off" onPaste={(e) => e.preventDefault()} /></Field>
+        <p className="text-xs text-muted">Your full account number is stored encrypted and is only used to send your payouts.</p>
+
+        <h2 className="pt-2 font-bold">Pickup address</h2>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Contact name" error={err('pickupName')}><Input value={f.pickupName} onChange={set('pickupName')} /></Field>
+          <Field label="Phone" error={err('pickupPhone')}><Input value={f.pickupPhone} onChange={set('pickupPhone')} inputMode="numeric" maxLength={10} /></Field>
+        </div>
+        <Field label="Address" error={err('line1')}><Input value={f.line1} onChange={set('line1')} /></Field>
+        <div className="grid grid-cols-3 gap-3">
+          <Field label="City" error={err('city')}><Input value={f.city} onChange={set('city')} /></Field>
+          <Field label="State" error={err('state')}><Input value={f.state} onChange={set('state')} /></Field>
+          <Field label="Pincode" error={err('pincode')}><Input value={f.pincode} onChange={set('pincode')} inputMode="numeric" maxLength={6} /></Field>
+        </div>
+        <p className="text-xs text-muted">By applying you agree not to list fakes, replicas, antiques over 100 years old, wildlife products or anything illegal. Violations lead to a ban and withheld payouts.</p>
+        <Button className="w-full" size="lg" loading={busy}>Submit application</Button>
+      </form>
+    </div>
+  );
+}

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en-IN">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- resizes-content: the Android keyboard pushes bottom sheets/buttons up instead of covering them -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#0b0b10" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="description" content="Boli - India's live auction app for collectors. Bid in seconds, pay by UPI, buyer protection on every order." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Boli" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <!-- boli:og:start (the server replaces everything up to boli:og:end with per-page tags for /show/:id and /s/:id) -->
+    <title>Boli · Live Auctions</title>
+    <meta property="og:site_name" content="Boli" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Boli · Live auctions for collectors" />
+    <meta property="og:description" content="Bid on Hot Wheels, Pokémon cards, sneakers and more in live video auctions. Pay by UPI, buyer protection on every order." />
+    <meta property="og:image" content="/og-default.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Boli logo" />
+    <meta property="og:locale" content="en_IN" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Boli · Live auctions for collectors" />
+    <meta name="twitter:description" content="Bid on Hot Wheels, Pokémon cards, sneakers and more in live video auctions. Pay by UPI." />
+    <meta name="twitter:image" content="/og-default.png" />
+    <!-- boli:og:end -->
+  </head>
+  <body>
+    <noscript>
+      <p style="padding: 24px; font-family: system-ui, sans-serif; color: #f4f4f7; background: #0b0b10">Boli needs JavaScript to run live auctions. Please enable it, or open this link in Chrome.</p>
+    </noscript>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

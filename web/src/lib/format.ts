@@ -1,0 +1,144 @@
+// Money is integer paise everywhere. These helpers only format/parse; they never do float maths on money.
+const MINUS = '−'; // typographic minus: "−₹50"
+
+function splitPaise(paise: number | null | undefined) {
+  const p = Math.round(Number.isFinite(paise as number) ? (paise as number) : 0);
+  const a = Math.abs(p);
+  return { negative: p < 0, whole: (a - (a % 100)) / 100, fraction: a % 100 };
+}
+
+/** ₹1,23,456 · ₹1,234.50 · −₹50. Shows paise only when there are any, always with two digits. */
+export const rupees = (paise: number | null | undefined) => {
+  const { negative, whole, fraction } = splitPaise(paise);
+  const body = whole.toLocaleString('en-IN') + (fraction ? `.${String(fraction).padStart(2, '0')}` : '');
+  return `${negative ? MINUS : ''}₹${body}`;
+};
+
+/** For money movements (wallet history): +₹500 · −₹1,079 · ₹0. */
+export const rupeesSigned = (paise: number | null | undefined) => {
+  const p = Math.round(paise ?? 0);
+  if (p > 0) return `+${rupees(p)}`;
+  return rupees(p); // negative already carries "−"
+};
+
+/**
+ * Parses what a person typed in a rupee field ("1,250", "99.5", "₹ 10.05") into exact integer paise.
+ * Returns null for anything that isn't a plain non-negative amount with at most two decimals.
+ */
+export function parseRupees(input: string): number | null {
+  const s = input.replace(/[₹,\s]/g, '');
+  const m = /^(\d{1,9})(?:\.(\d{0,2}))?$/.exec(s) ?? /^()\.(\d{1,2})$/.exec(s);
+  if (!m) return null;
+  const whole = m[1] ? Number(m[1]) : 0;
+  const fraction = Number((m[2] ?? '').padEnd(2, '0') || '0');
+  return whole * 100 + fraction;
+}
+
+/** Paise -> the text to put in a rupee input ("1234.5" style is avoided: 123450 -> "1234.50", 1000 -> "10"). */
+export function rupeesInput(paise: number): string {
+  const { whole, fraction } = splitPaise(Math.max(0, paise));
+  return fraction ? `${whole}.${String(fraction).padStart(2, '0')}` : String(whole);
+}
+
+/** Keeps only what a rupee amount field may contain: digits and one dot with up to 2 decimals. */
+export function cleanRupeesTyping(value: string): string {
+  const s = value.replace(/[^\d.]/g, '');
+  const dot = s.indexOf('.');
+  if (dot < 0) return s.slice(0, 9);
+  return `${s.slice(0, dot).slice(0, 9)}.${s.slice(dot + 1).replace(/\./g, '').slice(0, 2)}`;
+}
+
+/**
+ * Normalises a typed or pasted Indian mobile number to 10 digits:
+ * "+91 98765 43210" / "919876543210" / "09876543210" -> "9876543210".
+ */
+export function normalizeIndianPhone(value: string): string {
+  let d = value.replace(/\D/g, '');
+  if (d.length > 10 && d.startsWith('91')) d = d.slice(2);
+  if (d.length > 10 && d.startsWith('0')) d = d.slice(1);
+  return d.slice(0, 10);
+}
+
+export const isIndianMobile = (d: string) => /^[6-9]\d{9}$/.test(d);
+
+export const CATEGORIES = [
+  { id: 'diecast', label: 'Diecast', emoji: '🏎️' },
+  { id: 'trading_cards', label: 'Cards', emoji: '🃏' },
+  { id: 'anime_figures', label: 'Anime', emoji: '🗡️' },
+  { id: 'sneakers', label: 'Sneakers', emoji: '👟' },
+  { id: 'coins_notes', label: 'Coins', emoji: '🪙' },
+  { id: 'comics', label: 'Comics', emoji: '📚' },
+  { id: 'other', label: 'Other', emoji: '✨' },
+] as const;
+
+export const catEmoji = (id?: string | null) => CATEGORIES.find((c) => c.id === id)?.emoji ?? '✨';
+export const catLabel = (id?: string | null) => CATEGORIES.find((c) => c.id === id)?.label ?? 'Collectibles';
+
+export function when(iso: string | Date) {
+  const d = new Date(iso);
+  const now = new Date();
+  const diffMin = Math.round((d.getTime() - now.getTime()) / 60000);
+  const time = d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+  if (diffMin > 0 && diffMin < 60) return `in ${diffMin} min`;
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const dd = Math.round((day(d) - day(now)) / 86_400_000);
+  if (dd === 0) return `Today ${time}`;
+  if (dd === 1) return `Tomorrow ${time}`;
+  if (dd === -1) return `Yesterday ${time}`;
+  return d.toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+}
+
+export function timeAgo(iso: string | Date) {
+  const s = Math.round((Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+}
+
+export const rating = (sum: number, count: number) => (count ? (sum / count).toFixed(1) : 'New');
+
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+export const ORDER_STATUS: Record<string, { label: string; tone: string }> = {
+  paid: { label: 'Paid · waiting to ship', tone: 'text-gold' },
+  packed: { label: 'Packed', tone: 'text-gold' },
+  shipped: { label: 'Shipped', tone: 'text-sky-400' },
+  delivered: { label: 'Delivered', tone: 'text-good' },
+  disputed: { label: 'Issue raised', tone: 'text-bad' },
+  completed: { label: 'Completed', tone: 'text-good' },
+  refunded: { label: 'Refunded', tone: 'text-muted' },
+};
+
+export const LEDGER_LABEL: Record<string, string> = {
+  topup: 'Added money',
+  sale: 'Purchase',
+  refund: 'Refund',
+  withdrawal: 'Withdrawal to UPI',
+  withdrawal_cancelled: 'Withdrawal cancelled',
+  withdrawal_rejected: 'Withdrawal returned',
+};
+
+/** Human label for a ledger kind, including kinds this build doesn't know yet. */
+export const ledgerLabel = (kind: string) =>
+  LEDGER_LABEL[kind] ?? (kind ? kind.charAt(0).toUpperCase() + kind.slice(1).replace(/_/g, ' ') : 'Transaction');
+
+/** UPI virtual payment address, e.g. name@okaxis (same rule as the server). */
+export const UPI_ID_RE = /^[\w.-]{2,}@[a-zA-Z]{2,}$/;
+
+/** Mirrors the server's DEFAULT_BID_LIMIT_PAISE / TRUSTED_BID_LIMIT_PAISE (copy only; the server enforces). */
+export const DEFAULT_BID_LIMIT_PAISE = 25_000_00;
+export const TRUSTED_BID_LIMIT_PAISE = 1_00_000_00;
+/** Delivered orders before the limit rises (server NEW_USER_ORDER_THRESHOLD). */
+export const TRUSTED_AFTER_ORDERS = 3;
+
+/**
+ * Room left under the exposure limit: open bids (holds) and unshipped orders count against it.
+ * null when the server didn't send a limit (older server, or logged out).
+ */
+export function bidRoom(m: { bidLimitPaise?: number | null; exposurePaise?: number | null } | null | undefined) {
+  if (!m || m.bidLimitPaise == null || !Number.isFinite(m.bidLimitPaise)) return null;
+  const limit = Math.max(0, Math.round(m.bidLimitPaise));
+  const used = Math.max(0, Math.round(m.exposurePaise ?? 0));
+  return { limit, used, left: Math.max(0, limit - used), pct: limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 100 };
+}

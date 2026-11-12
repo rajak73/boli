@@ -1,0 +1,12 @@
+# Show and seller pages are public and shareable; account, seller-tools and admin pages are not.
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /admin
+Disallow: /seller
+Disallow: /wallet
+Disallow: /orders
+Disallow: /me
+Disallow: /notifications
+Disallow: /onboarding
+Disallow: /login

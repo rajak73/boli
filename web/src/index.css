@@ -1,0 +1,131 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand: #ff5a1f; /* accents, links and text on dark backgrounds */
+  --color-brand-600: #e8480f;
+  --color-brand-strong: #cf420b; /* filled buttons/badges behind white text (4.7:1) */
+  --color-brand-deep: #b93a0a;
+  --color-brand-soft: #ff5a1f22;
+  --color-ink: #0b0b10;
+  --color-panel: #15151d;
+  --color-panel-2: #1d1d28;
+  --color-line: #2a2a38;
+  --color-muted: #9b9bb0;
+  --color-good: #22c55e;
+  --color-bad: #ef4444;
+  --color-bad-strong: #dc2626; /* filled red behind white text (4.8:1) */
+  --color-gold: #fbbf24;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+html {
+  color-scheme: dark;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  background: var(--color-ink);
+  color: #f4f4f7;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+  overflow-x: hidden; /* nothing may push a 360px screen sideways */
+}
+
+input,
+select,
+textarea {
+  font-size: 16px; /* stops iOS zooming into inputs */
+}
+
+/* Keyboard users get a visible focus ring; taps don't. In the base layer so a component's
+   own focus style (e.g. inputs: outline-none + brand border) still wins. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--color-brand);
+    outline-offset: 2px;
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.safe-bottom {
+  padding-bottom: max(env(safe-area-inset-bottom), 0.5rem);
+}
+.safe-top {
+  padding-top: env(safe-area-inset-top);
+}
+
+@keyframes pop {
+  0% { transform: scale(0.6); opacity: 0; }
+  60% { transform: scale(1.08); opacity: 1; }
+  100% { transform: scale(1); }
+}
+.animate-pop {
+  animation: pop 0.35s ease-out both;
+}
+
+@keyframes bump {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+.animate-bump {
+  animation: bump 0.3s ease-out;
+}
+
+@keyframes slide-up {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+.animate-slide-up {
+  animation: slide-up 0.22s ease-out both;
+}
+
+@keyframes chat-in {
+  from { transform: translateY(8px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+.animate-chat-in {
+  animation: chat-in 0.18s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Printing (packing slips, order details): paper colours, no app chrome.
+   Add `print:hidden` (Tailwind) or data-noprint to anything else that shouldn't print. */
+@media print {
+  html,
+  body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+  [data-noprint],
+  .no-print {
+    display: none !important;
+  }
+  .animate-slide-up,
+  .animate-pop {
+    animation: none !important;
+  }
+}

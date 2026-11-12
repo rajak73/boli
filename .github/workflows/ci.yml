@@ -1,0 +1,74 @@
+# Typecheck, test (server against a real Postgres 16, web against its in-process stack) and build.
+# The server suites read TEST_DATABASE_URL: every suite gets its own throwaway schema on that database
+# (server/src/db/index.ts createTestDb), so concurrency bugs that PGlite's single connection hides show up here.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: boli
+          POSTGRES_PASSWORD: boli
+          POSTGRES_DB: boli_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U boli -d boli_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgres://boli:boli@localhost:5432/boli_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # The web build tools are devDependencies: always install them (same as a production build).
+      - run: npm ci --include=dev
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Server tests (Postgres 16)
+        run: npm test -w server
+
+      - name: Server tests (PGlite)
+        run: npm test -w server
+        env:
+          TEST_DATABASE_URL: ''
+
+      - name: Web tests
+        run: npx vitest run
+        working-directory: web
+
+      - name: Build the web app
+        run: npm run build
+
+      - name: Migrate a fresh database with the release command
+        run: npm run migrate -w server
+        env:
+          NODE_ENV: production
+          DATABASE_URL: postgres://boli:boli@localhost:5432/boli_test
+          JWT_SECRET: ci-only-0123456789abcdef0123456789abcdef
+          DATA_ENCRYPTION_KEY: '0000000000000000000000000000000000000000000000000000000000000000'
+          UPLOADS_DIR: /tmp/boli-uploads

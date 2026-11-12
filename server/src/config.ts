@@ -1,0 +1,369 @@
+// Central configuration. Every value can be overridden with an environment variable.
+//
+// Safety model: dev conveniences (fixed OTP, demo seed, instant top-ups, a public JWT secret) are
+// switched on ONLY when NODE_ENV is explicitly 'development' or 'test'. Anything else, including an
+// unset NODE_ENV, is production, and production refuses to boot with unsafe or incomplete settings.
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** The server/ package root (works from src/ and from the compiled dist/). */
+// (Not `new URL('..', import.meta.url)`: bundlers rewrite that pattern as an asset URL in browser-like test envs.)
+export const SERVER_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+/** Where `npm run build` puts the web app. Production serves it from here unless WEB_DIST_DIR or API_ONLY=1 says otherwise. */
+export const DEFAULT_WEB_DIST_DIR = resolve(SERVER_ROOT, '../web/dist');
+
+export type Env = Record<string, string | undefined>;
+
+/** Placeholder secrets that must never sign production tokens. */
+const KNOWN_PLACEHOLDER_SECRETS = new Set([
+  'dev-only-secret-change-me',
+  'change-me-to-a-long-random-string-of-32-plus-chars',
+]);
+const DEV_JWT_SECRET = 'dev-only-secret-change-me';
+/** Deterministic key so dev data encrypted by one run can be read by the next. Never used in production. */
+const DEV_DATA_KEY = createHash('sha256').update('boli-dev-data-encryption-key').digest('hex');
+
+export interface S3Config {
+  bucket: string;
+  region: string;
+  /** e.g. https://<account>.r2.cloudflarestorage.com or https://s3.ap-south-1.amazonaws.com */
+  endpoint: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  /** Public (CDN) base URL of the bucket. When unset, images are streamed through the API server. */
+  publicUrl?: string;
+  /** Key prefix inside the bucket, e.g. 'uploads/'. */
+  prefix: string;
+}
+
+export interface WebPushConfig {
+  /** URL-safe base64 of the uncompressed P-256 public key (65 bytes); given to browsers by GET /api/push/key. */
+  publicKey: string;
+  /** URL-safe base64 of the private key (32 bytes). Never leaves the server. */
+  privateKey: string;
+  /** Contact for push services: mailto:ops@yourdomain or the https site URL (VAPID_SUBJECT, else PUBLIC_URL). */
+  subject: string;
+}
+
+/** Length in bytes of URL-safe base64 text, or -1 when it isn't URL-safe base64. */
+function base64UrlBytes(v: string): number {
+  if (!/^[A-Za-z0-9_-]+={0,2}$/.test(v)) return -1;
+  return Buffer.from(v, 'base64url').length;
+}
+
+export interface AppConfig {
+  /** NODE_ENV as given ('' when unset). */
+  mode: string;
+  /** NODE_ENV is 'development' or 'test': dev conveniences are allowed. */
+  devMode: boolean;
+  /** Not dev mode. Unset NODE_ENV counts as production. */
+  isProd: boolean;
+  port: number;
+  jwtSecret: string;
+  /** 64 hex chars (32 bytes) for AES-256-GCM of sensitive fields (bank account numbers). */
+  dataEncryptionKey: string;
+  /** false = same-origin only. */
+  corsOrigin: string | string[] | false;
+  /** Express 'trust proxy' setting: hop count, true/false, or a list of trusted proxy ranges. */
+  trustProxy: boolean | number | string;
+  /** Absolute public URL of the site (https://boli.in), used for link previews. Derived from the request when unset. */
+  publicUrl?: string;
+  databaseUrl?: string;
+  pgPoolMax: number;
+  pgliteDir: string;
+  uploadsDir: string;
+  s3?: S3Config;
+  /** Built web app served by this process (production default: ../web/dist when it exists). Unset = API only. */
+  webDistDir?: string;
+  seedDemo: boolean;
+  devOtp?: string;
+  /** Instant wallet top-ups without a payment gateway (dev mode only). */
+  devTopups: boolean;
+  /** HTTP rate limits (always on in production; off in tests unless enabled). */
+  rateLimit: boolean;
+  /** Per-request access log lines. */
+  logRequests: boolean;
+  livekit: { url?: string; apiKey?: string; apiSecret?: string };
+  razorpay: { keyId?: string; keySecret?: string; webhookSecret?: string };
+  /** Web push (VAPID). Push notifications are off unless VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are both set. */
+  webPush?: WebPushConfig;
+  fees: {
+    defaultCommissionBps: number; // 800 = 8%
+    gstOnCommissionBps: number; // 1800 = 18%
+    tdsBps: number; // 10 = 0.1% (Sec 194-O / 393)
+    shippingFeePaise: number; // flat per seller per show
+  };
+  rules: {
+    antiSnipeMs: number;
+    minTimerSeconds: number;
+    maxTimerSeconds: number;
+    /**
+     * Exposure limit (paise) of an account that is not qualified yet: active bid holds plus orders not yet
+     * delivered may not exceed it. users.bid_limit_paise (set by an admin) overrides it for one account.
+     */
+    defaultBidLimitPaise: number;
+    /** Exposure limit (paise) once the account is qualified (NEW_USER_ORDER_THRESHOLD real orders delivered). */
+    trustedBidLimitPaise: number;
+    /** Delivered orders (₹200+ each, from 2+ sellers) that make an account "qualified" for the trusted limit. */
+    newUserOrderThreshold: number;
+    disputeWindowHours: number;
+    shipWithinHours: number;
+    autoDeliverDays: number;
+    bidThrottleMs: number;
+    chatThrottleMs: number;
+    maxBuyNowQty: number;
+    /** Socket events allowed per socket per window (all events together). */
+    socketEventsPerWindow: number;
+    socketWindowMs: number;
+    /** Background-job thresholds. */
+    staleLiveShowHours: number;
+    idleLiveShowMinutes: number;
+    scheduledShowGraceHours: number;
+    autoRefundAfterShipByHours: number;
+    strikesToSuspend: number;
+    strikeWindowDays: number;
+    minWithdrawalPaise: number;
+  };
+  jobsIntervalMs: number;
+  /** Error tracking DSN (optional). Errors go to Sentry when @sentry/node is installed; see lib/observability.ts. */
+  sentryDsn?: string;
+}
+
+/** Thrown when the configuration is unsafe or incomplete. The message lists every problem. */
+export class ConfigError extends Error {
+  problems: string[];
+  constructor(problems: string[]) {
+    super(`Refusing to start, fix the configuration:\n  - ${problems.join('\n  - ')}`);
+    this.name = 'ConfigError';
+    this.problems = problems;
+  }
+}
+
+/** Loads server/.env into process.env when it exists. Variables already set in the environment win. */
+export function loadDotEnv(file = resolve(SERVER_ROOT, '.env')): string | null {
+  if (!existsSync(file)) return null;
+  process.loadEnvFile(file);
+  return file;
+}
+
+export function parseTrustProxy(v: string | undefined): boolean | number | string {
+  const s = (v ?? '').trim();
+  // Default: trust only proxies on private networks (PaaS routers, k8s ingress, a local nginx).
+  // A client connecting straight from the internet can then never spoof X-Forwarded-For.
+  if (!s) return 'loopback, linklocal, uniquelocal';
+  if (s === 'true') return true;
+  if (s === 'false') return false;
+  if (/^\d+$/.test(s)) return Number(s);
+  return s;
+}
+
+function parseCors(v: string | undefined, devMode: boolean): string | string[] | false {
+  const s = (v ?? '').trim();
+  if (!s) return devMode ? 'http://localhost:5173' : false;
+  const list = s.split(',').map((x) => x.trim()).filter(Boolean);
+  return list.length === 1 ? list[0] : list;
+}
+
+export function loadConfig(overrides: Partial<AppConfig> = {}, env: Env = process.env): AppConfig {
+  const problems: string[] = [];
+  const num = (name: string, fallback: number): number => {
+    const v = env[name];
+    if (v === undefined || v === '') return fallback;
+    const n = Number(v);
+    if (!Number.isFinite(n)) {
+      problems.push(`${name} must be a number`);
+      return fallback;
+    }
+    return n;
+  };
+  const str = (name: string) => {
+    const v = env[name]?.trim();
+    return v ? v : undefined;
+  };
+  // Relative paths resolve against the server package, not the current working directory.
+  const path = (p: string) => (p.startsWith('memory://') || isAbsolute(p) ? p : resolve(SERVER_ROOT, p));
+
+  const mode = (env.NODE_ENV ?? '').trim();
+  const devMode = mode === 'development' || mode === 'test';
+  const isTest = mode === 'test';
+  const apiOnly = env.API_ONLY === '1';
+  // Production serves the built web app from the same process. Dev uses Vite's server (port 5173) instead,
+  // so the default applies outside dev mode only; WEB_DIST_DIR always wins and API_ONLY=1 always turns it off.
+  const defaultWebDist = !devMode && existsSync(join(DEFAULT_WEB_DIST_DIR, 'index.html')) ? DEFAULT_WEB_DIST_DIR : undefined;
+
+  const s3Vars = ['S3_BUCKET', 'S3_REGION', 'S3_ACCESS_KEY', 'S3_SECRET_KEY'] as const;
+  const s3Set = s3Vars.filter((k) => str(k));
+  let s3: S3Config | undefined;
+  if (s3Set.length === s3Vars.length) {
+    const region = str('S3_REGION')!;
+    s3 = {
+      bucket: str('S3_BUCKET')!,
+      region,
+      endpoint: (str('S3_ENDPOINT') ?? `https://s3.${region}.amazonaws.com`).replace(/\/+$/, ''),
+      accessKeyId: str('S3_ACCESS_KEY')!,
+      secretAccessKey: str('S3_SECRET_KEY')!,
+      publicUrl: str('S3_PUBLIC_URL')?.replace(/\/+$/, ''),
+      prefix: (str('S3_PREFIX') ?? 'uploads/').replace(/^\/+/, ''),
+    };
+  } else if (s3Set.length > 0) {
+    problems.push(`S3 storage is half configured: set all of ${s3Vars.join(', ')} (missing ${s3Vars.filter((k) => !str(k)).join(', ')})`);
+  }
+
+  const vapidPublic = str('VAPID_PUBLIC_KEY');
+  const vapidPrivate = str('VAPID_PRIVATE_KEY');
+  let webPush: WebPushConfig | undefined;
+  if (vapidPublic && vapidPrivate) {
+    const subject = str('VAPID_SUBJECT') ?? str('PUBLIC_URL')?.replace(/\/+$/, '');
+    const vapidProblems: string[] = [];
+    if (base64UrlBytes(vapidPublic) !== 65) vapidProblems.push('VAPID_PUBLIC_KEY must be a URL-safe base64 P-256 public key (npx web-push generate-vapid-keys)');
+    if (base64UrlBytes(vapidPrivate) !== 32) vapidProblems.push('VAPID_PRIVATE_KEY must be a URL-safe base64 private key (npx web-push generate-vapid-keys)');
+    if (!subject) vapidProblems.push('Web push needs a contact: set VAPID_SUBJECT=mailto:ops@yourdomain (or PUBLIC_URL)');
+    else if (!/^(mailto:[^\s@]+@[^\s@]+|https:\/\/[^\s/]+.*)$/.test(subject) && !(devMode && /^http:\/\/localhost(:\d+)?$/.test(subject))) {
+      vapidProblems.push('VAPID_SUBJECT must be mailto:you@yourdomain or an https:// URL');
+    }
+    problems.push(...vapidProblems);
+    if (!vapidProblems.length) webPush = { publicKey: vapidPublic, privateKey: vapidPrivate, subject: subject! };
+  } else if (vapidPublic || vapidPrivate) {
+    problems.push('Web push is half configured: set both VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY (npx web-push generate-vapid-keys), or neither');
+  }
+
+  const base: AppConfig = {
+    mode,
+    devMode,
+    isProd: !devMode,
+    port: num('PORT', 4000),
+    jwtSecret: str('JWT_SECRET') ?? (devMode ? DEV_JWT_SECRET : ''),
+    dataEncryptionKey: (str('DATA_ENCRYPTION_KEY') ?? (devMode ? DEV_DATA_KEY : '')).toLowerCase(),
+    corsOrigin: parseCors(env.CORS_ORIGIN, devMode),
+    trustProxy: parseTrustProxy(env.TRUST_PROXY),
+    publicUrl: str('PUBLIC_URL')?.replace(/\/+$/, ''),
+    databaseUrl: str('DATABASE_URL'),
+    pgPoolMax: num('PG_POOL_MAX', 10),
+    pgliteDir: path(str('PGLITE_DIR') ?? './data/pglite'),
+    uploadsDir: path(str('UPLOADS_DIR') ?? './uploads'),
+    s3,
+    webDistDir: apiOnly ? undefined : str('WEB_DIST_DIR') ? path(str('WEB_DIST_DIR')!) : defaultWebDist,
+    seedDemo: devMode && env.SEED_DEMO !== '0',
+    // In dev every OTP is this fixed code. In production a real SMS provider must be wired in.
+    devOtp: devMode ? (str('DEV_OTP') ?? '123456') : undefined,
+    devTopups: devMode,
+    rateLimit: env.RATE_LIMIT ? env.RATE_LIMIT !== '0' : !isTest,
+    logRequests: env.LOG_REQUESTS ? env.LOG_REQUESTS !== '0' : !isTest,
+    livekit: { url: str('LIVEKIT_URL'), apiKey: str('LIVEKIT_API_KEY'), apiSecret: str('LIVEKIT_API_SECRET') },
+    razorpay: {
+      keyId: str('RAZORPAY_KEY_ID'),
+      keySecret: str('RAZORPAY_KEY_SECRET'),
+      webhookSecret: str('RAZORPAY_WEBHOOK_SECRET'),
+    },
+    webPush,
+    fees: {
+      defaultCommissionBps: num('COMMISSION_BPS', 800),
+      gstOnCommissionBps: num('GST_ON_COMMISSION_BPS', 1800),
+      tdsBps: num('TDS_BPS', 10),
+      shippingFeePaise: num('SHIPPING_FEE_PAISE', 7900),
+    },
+    rules: {
+      antiSnipeMs: num('ANTI_SNIPE_MS', 5000),
+      minTimerSeconds: 5,
+      maxTimerSeconds: 300,
+      defaultBidLimitPaise: num('DEFAULT_BID_LIMIT_PAISE', 25_000_00),
+      trustedBidLimitPaise: num('TRUSTED_BID_LIMIT_PAISE', 1_00_000_00),
+      newUserOrderThreshold: num('NEW_USER_ORDER_THRESHOLD', 3),
+      disputeWindowHours: num('DISPUTE_WINDOW_HOURS', 48),
+      shipWithinHours: num('SHIP_WITHIN_HOURS', 48),
+      autoDeliverDays: num('AUTO_DELIVER_DAYS', 10),
+      bidThrottleMs: 250,
+      chatThrottleMs: 800,
+      maxBuyNowQty: 5,
+      socketEventsPerWindow: num('SOCKET_EVENTS_PER_WINDOW', 20),
+      socketWindowMs: num('SOCKET_WINDOW_MS', 5000),
+      staleLiveShowHours: num('STALE_LIVE_SHOW_HOURS', 6),
+      idleLiveShowMinutes: num('IDLE_LIVE_SHOW_MINUTES', 30),
+      scheduledShowGraceHours: num('SCHEDULED_SHOW_GRACE_HOURS', 24),
+      autoRefundAfterShipByHours: num('AUTO_REFUND_AFTER_SHIP_BY_HOURS', 72),
+      strikesToSuspend: num('STRIKES_TO_SUSPEND', 5),
+      strikeWindowDays: num('STRIKE_WINDOW_DAYS', 30),
+      minWithdrawalPaise: num('MIN_WITHDRAWAL_PAISE', 100_00),
+    },
+    jobsIntervalMs: num('JOBS_INTERVAL_MS', 60_000),
+    sentryDsn: str('SENTRY_DSN'),
+  };
+  const config: AppConfig = { ...base, ...overrides };
+
+  // ---------------------------------------------------------------- validation
+  if (!/^[0-9a-f]{64}$/.test(config.dataEncryptionKey)) {
+    problems.push(
+      config.dataEncryptionKey
+        ? 'DATA_ENCRYPTION_KEY must be 64 hex characters (32 bytes): openssl rand -hex 32'
+        : 'DATA_ENCRYPTION_KEY is required (64 hex characters): openssl rand -hex 32',
+    );
+  }
+  const { keyId, keySecret, webhookSecret } = config.razorpay;
+  if (Boolean(keyId) !== Boolean(keySecret)) problems.push('Set both RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET, or neither');
+  if (config.devOtp !== undefined && !/^\d{6}$/.test(config.devOtp)) problems.push('DEV_OTP must be exactly 6 digits');
+  if (config.publicUrl && !/^https?:\/\/[^/\s]+$/.test(config.publicUrl)) {
+    problems.push('PUBLIC_URL must be an absolute origin such as https://boli.in (no path)');
+  }
+  if (!Number.isInteger(config.pgPoolMax) || config.pgPoolMax < 1) problems.push('PG_POOL_MAX must be a positive integer');
+  const { defaultBidLimitPaise, trustedBidLimitPaise } = config.rules;
+  if (!Number.isSafeInteger(defaultBidLimitPaise) || defaultBidLimitPaise < 0) {
+    problems.push('DEFAULT_BID_LIMIT_PAISE must be a whole number of paise (e.g. 2500000 for ₹25,000)');
+  }
+  if (!Number.isSafeInteger(trustedBidLimitPaise) || trustedBidLimitPaise < defaultBidLimitPaise) {
+    problems.push('TRUSTED_BID_LIMIT_PAISE must be a whole number of paise, at least DEFAULT_BID_LIMIT_PAISE');
+  }
+
+  if (!config.devMode) {
+    const secret = config.jwtSecret;
+    if (!secret) problems.push('JWT_SECRET is required: openssl rand -hex 32');
+    else if (secret.length < 32) problems.push('JWT_SECRET must be at least 32 characters');
+    else if (KNOWN_PLACEHOLDER_SECRETS.has(secret) || /change[-_ ]?me/i.test(secret)) {
+      problems.push('JWT_SECRET is a placeholder from the docs; generate one: openssl rand -hex 32');
+    }
+    if (keyId && keySecret && !webhookSecret) {
+      problems.push('RAZORPAY_WEBHOOK_SECRET is required when Razorpay keys are set (payments must be confirmed by webhook)');
+    }
+    if (!config.databaseUrl && env.ALLOW_PGLITE !== '1') {
+      problems.push('DATABASE_URL is required in production (set ALLOW_PGLITE=1 only for a single-VM pilot with a persistent disk)');
+    }
+    if (!config.s3 && !str('UPLOADS_DIR') && overrides.uploadsDir === undefined) {
+      problems.push('Configure image storage: S3_BUCKET/S3_REGION/S3_ACCESS_KEY/S3_SECRET_KEY (recommended), or UPLOADS_DIR on a persistent volume');
+    }
+    if (!apiOnly) {
+      if (config.webDistDir && !existsSync(join(config.webDistDir, 'index.html'))) {
+        problems.push(`WEB_DIST_DIR ${config.webDistDir} has no index.html (build the web app: npm ci --include=dev && npm run build, or set API_ONLY=1)`);
+      } else if (!config.webDistDir && !('webDistDir' in overrides)) {
+        // Never boot into a silent "Cannot GET /" while /api/health says ok.
+        problems.push(
+          `No web build at ${DEFAULT_WEB_DIST_DIR}: build it (npm ci --include=dev && npm run build), set WEB_DIST_DIR, ` +
+            'or set API_ONLY=1 if the web app is hosted elsewhere',
+        );
+      }
+    }
+  }
+  if (problems.length) throw new ConfigError(problems);
+  return config;
+}
+
+/** One-line-per-setting summary for the boot log. Never prints secrets. */
+export function describeConfig(c: AppConfig): string[] {
+  const host = (u?: string) => {
+    try {
+      return u ? new URL(u).host : undefined;
+    } catch {
+      return 'invalid URL';
+    }
+  };
+  return [
+    `Mode     : ${c.devMode ? `DEVELOPMENT (NODE_ENV=${c.mode})` : `production${c.mode ? ` (NODE_ENV=${c.mode})` : ' (NODE_ENV unset)'}`}`,
+    `Database : ${c.databaseUrl ? `Postgres ${host(c.databaseUrl) ?? ''}` : `PGlite at ${c.pgliteDir}`}`,
+    `Storage  : ${c.s3 ? `S3 bucket ${c.s3.bucket} (${host(c.s3.endpoint)})` : `local disk ${c.uploadsDir}`}`,
+    `Video    : ${c.livekit.url && c.livekit.apiKey && c.livekit.apiSecret ? `LiveKit ${host(c.livekit.url)}` : 'not configured'}`,
+    `Payments : ${c.razorpay.keyId && c.razorpay.keySecret ? 'Razorpay' : c.devTopups ? 'dev wallet (instant top-ups)' : 'not configured (top-ups disabled)'}`,
+    `Push     : ${c.webPush ? `web push on (${c.webPush.subject})` : 'off (set VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY)'}`,
+    `Web app  : ${c.webDistDir ?? 'not served (API only)'}`,
+    `Proxy    : trust proxy = ${JSON.stringify(c.trustProxy)}`,
+  ];
+}

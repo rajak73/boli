@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+server/data/
+server/uploads/
+*.log
+.DS_Store
+.claude/
+web/uploads/
+coverage/
+*.tsbuildinfo
