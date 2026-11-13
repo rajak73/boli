@@ -11,6 +11,7 @@ import {
   createRazorpayOrder,
   PAYMENT_ID_RE,
   razorpayEnabled,
+  razorpayKeyMode,
   verifyCheckoutSignature,
   verifyWebhookSignature,
 } from '../services/payments.ts';
@@ -80,9 +81,10 @@ export function walletRoutes(ctx: Ctx, deps: { limiter: RateLimiter }) {
       const id = uid();
       if (razorpayEnabled(ctx.config)) {
         const order = await createRazorpayOrder(ctx.config, amountPaise, id);
+        // key_mode: TEST-key money must never become real balance once live keys are in (firstlaunch-1).
         await ctx.db.query(
-          `INSERT INTO topups (id, user_id, amount_paise, provider, provider_order_id) VALUES ($1,$2,$3,'razorpay',$4)`,
-          [id, req.user!.id, amountPaise, order.id],
+          `INSERT INTO topups (id, user_id, amount_paise, provider, provider_order_id, key_mode) VALUES ($1,$2,$3,'razorpay',$4,$5)`,
+          [id, req.user!.id, amountPaise, order.id, razorpayKeyMode(ctx.config.razorpay.keyId)],
         );
         return res.json({ provider: 'razorpay', topupId: id, keyId: ctx.config.razorpay.keyId, orderId: order.id, amountPaise });
       }

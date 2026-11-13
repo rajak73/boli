@@ -99,7 +99,9 @@ export function adminRoutes(ctx: Ctx) {
          (SELECT COUNT(*)::int FROM shows WHERE status='live') AS live_shows,
          (SELECT COUNT(*)::int FROM disputes WHERE status='open') AS open_disputes,
          (SELECT COUNT(*)::int FROM orders WHERE sla_flagged AND status IN ('paid','packed')) AS late_orders,
-         (SELECT COUNT(*)::int FROM withdrawals WHERE status='pending') AS pending_withdrawals`,
+         (SELECT COUNT(*)::int FROM withdrawals WHERE status='pending') AS pending_withdrawals,
+         (SELECT COUNT(*)::int FROM reports WHERE status='open') AS open_reports -- the Reports tab badge (firstlaunch-6)
+       `,
     );
     res.json({
       ...camel(rows[0]),

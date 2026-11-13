@@ -5,13 +5,13 @@ import { randomUUID } from 'node:crypto';
 import { useLayoutEffect, useState } from 'react';
 import { createMemoryRouter, RouterProvider, type RouteObject } from 'react-router';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DeleteAccountSheet } from '../src/components/AccountData';
+import { busyFixes, DeleteAccountSheet } from '../src/components/AccountData';
 import { ConsentLine } from '../src/components/ConsentLine';
 import { LotDetailsSheet } from '../src/components/live/LotDetailsSheet';
 import type { ShowLot } from '../src/components/live/types';
 import { cleanLegalName, legalNameProblem } from '../src/components/seller/LegalName';
 import { ToastProvider, useToast } from '../src/components/toast';
-import { ApiError } from '../src/lib/api';
+import { ApiError, tokenStore } from '../src/lib/api';
 import { parsePlatform, resetPlatformCache } from '../src/lib/platform';
 import {
   emitAck,
@@ -38,6 +38,7 @@ import { BidLimitCard } from '../src/pages/Wallet';
 import { ok, ScriptedSocket, type ServerHandler } from './fake-socket';
 import { bridgeFactory, currentBridge } from './socket-bridge';
 import { startStack, type Stack } from './stack';
+import LEGAL_NAME_SOURCE from '../src/components/seller/LegalName.tsx?raw';
 import { Fail, FakeApi, installDeadSocket, meAs, renderAt, stubSession } from './w3-kit';
 
 const PLATFORM = {
@@ -332,6 +333,38 @@ describe('B5: a RATE_LIMITED handshake refusal (socket flood penalty)', () => {
     } finally {
       off();
       window.removeEventListener(SOCKET_REFUSED_EVENT, refused);
+    }
+  });
+
+  it('pre-launch audit round5-3: a login during a guest-IP penalty re-handshakes at once (the server keys users apart)', async () => {
+    const made: PenaltySocket[] = [];
+    setSocketFactory((getToken) => {
+      const s = new PenaltySocket(getToken, {}, false);
+      made.push(s);
+      return s;
+    });
+    tokenStore.clear();
+    const s = getSocket() as PenaltySocket;
+    s.connect();
+    vi.useFakeTimers();
+    try {
+      // The guest's IP floods: refused for 60 s.
+      s.refuseSeconds = 60;
+      s.connected = false;
+      s.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(socketPenalty()?.seconds).toBe(60);
+      const tries = s.connects;
+      // The guest logs in: a new identity the server accepts (penalties are per user once signed in).
+      s.refuseSeconds = 0;
+      tokenStore.set('token-of-the-new-user');
+      reconnectSocket();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(s.connects).toBeGreaterThan(tries); // not after the remaining ~60 s
+      expect(s.connected).toBe(true);
+      expect(socketPenalty()).toBeNull();
+    } finally {
+      tokenStore.clear();
     }
   });
 
@@ -693,4 +726,47 @@ describe('full stack: round-5 server changes against the real API', () => {
     expect(err?.data.code).toBe('RATE_LIMITED');
     expect(err?.data.retryAfterSeconds).toBeGreaterThan(40);
   }, 45_000);
+});
+
+// ---------------------------------------------------------------- pre-launch audit (web fixes)
+describe('pre-launch audit: web fixes', () => {
+  it('firstlaunch-4: the admin "Standard" approval uses the server’s standard commission, not a bundled 8%', async () => {
+    withRules({ standardCommissionBps: 1000 });
+    stubSession(api, meAs({ isAdmin: true }));
+    api.on('GET', '/admin/overview', { gmv: 0, orders: 0, users: 0, sellers: 0, pendingSellers: 1, liveShows: 0, openDisputes: 0, lateOrders: 0, pendingWithdrawals: 0, commission: 0, gstOutput: 0, tdsPayable: 0, escrowTotal: 0 });
+    api.on('GET', '/admin/sellers', (req) => (req.query.get('status') === 'pending' ? [{
+      userId: 'sel-2', storeName: 'Coin Ghar', handle: 'coinghar', phone: '9000000005', category: 'diecast', instagram: '', bio: '', pan: 'ABCDE1234F', gstin: null,
+      bankAccountLast4: '4321', bankIfsc: 'HDFC0001234', bankAccountName: 'Coin Ghar', pickupAddress: { city: 'Pune', state: 'Maharashtra', pincode: '411001' },
+      status: 'pending', level: 'new', founding: false, commissionBps: 1000, strikes: 0, createdAt: new Date().toISOString(), deletedAt: null,
+    }] : []));
+    api.on('GET', '/admin/audit', []);
+    api.on('POST', '/admin/sellers/:id/approve', { ok: true });
+    renderAt([{ path: '/admin', element: <AdminPage /> }], '/admin?tab=sellers');
+    fireEvent.click(await screen.findByRole('button', { name: 'Review application' }));
+    const sheet = await screen.findByRole('dialog', { name: 'Coin Ghar · @coinghar' });
+    const standard = await within(sheet).findByRole('button', { name: 'Standard · 10%' });
+    expect((within(sheet).getByLabelText('Custom commission (%)') as HTMLInputElement).value).toBe('10');
+    fireEvent.click(standard);
+    await waitFor(() => expect(api.sent('POST', '/admin/sellers/sel-2/approve')).toHaveLength(1));
+    expect(api.sent('POST', '/admin/sellers/sel-2/approve')[0].body).toEqual({ founding: false, commissionBps: 1000 });
+  });
+
+  it('firstlaunch-9: the last admin’s delete-account blocker links to the admin console, not to support', () => {
+    const fixes = busyFixes({ code: 'LAST_ADMIN', message: 'You’re the only admin. Make someone else an admin first.' });
+    expect(fixes.map(({ to, label }) => ({ to, label }))).toEqual([{ to: '/admin', label: 'Open the admin console' }]);
+  });
+
+  it('round5-2: cleanLegalName is a plain loop (no lookbehind, which iOS < 16.4 can’t parse) with the same results, in linear time', () => {
+    const old = (s: string) => s.replace(/^[\s‌‍]+/, '').replace(/(?:\s|(?<!\p{M})[‌‍])+$/u, '').replace(/\s+/g, ' ');
+    const cases = [
+      '  Arjun   Mehta ', '‌ Ravi ‍', 'Ravi Kumar‍ ‌', 'മേനോന്‍', 'ന്‍‍',
+      'abc‍‍', 'abc ‍', '‍‌', ' ', '', 'क्‍', 'x\u{1D165}‍',
+      'അര്‍ജുന്‍ മേനോന്‍  ',
+    ];
+    for (const c of cases) expect(cleanLegalName(c), JSON.stringify(c)).toBe(old(c));
+    const t0 = performance.now();
+    expect(cleanLegalName(`a${' '.repeat(100_000)}b${' '.repeat(100_000)}`)).toBe('a b');
+    expect(performance.now() - t0).toBeLessThan(500);
+    expect(LEGAL_NAME_SOURCE).not.toMatch(/\(\?<[!=]/);
+  });
 });

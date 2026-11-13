@@ -1,4 +1,4 @@
--- Boli schema, LEGACY single-file form = migrations/001_init.sql + 002_v2.sql + 003_fix_round_1.sql + 004_wave_2.sql + 005_round_3.sql + 006_round_4.sql + 007_round_5.sql (kept in sync).
+-- Boli schema, LEGACY single-file form = migrations/001_init.sql + 002_v2.sql + 003_fix_round_1.sql + 004_wave_2.sql + 005_round_3.sql + 006_round_4.sql + 007_round_5.sql + 008_prelaunch.sql (kept in sync).
 -- The migration runner (db/index.ts) uses migrations/ and ignores this file once numbered migrations exist.
 -- TODO(integrator): delete this file once every environment runs the migration runner.
 -- All money is stored in paise (1 rupee = 100 paise) as integers.
@@ -617,3 +617,15 @@ ALTER SEQUENCE sellers_seller_no_seq OWNED BY sellers.seller_no;
 ALTER TABLE sellers ALTER COLUMN seller_no SET DEFAULT nextval('sellers_seller_no_seq');
 ALTER TABLE sellers ALTER COLUMN seller_no SET NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS sellers_seller_no_key ON sellers (seller_no);
+
+-- 008_prelaunch: fixes from the pre-launch audit (docs/prelaunch-audit.md).
+-- Every statement is idempotent, so this file is safe to re-run and safe on databases created from the old
+-- schema.sql. Works on Postgres and PGlite.
+
+-- ---------------------------------------------------------------- top-up key mode
+-- topups.key_mode: which Razorpay keys created the top-up, from the key id's prefix at the time: 'live' (rzp_live_...)
+-- or 'test' (rzp_test_...). NULL for dev top-ups and for top-ups from before this migration. A test payment credits
+-- the wallet like a real one, so with live keys the preflight fails (✗) and the server warns at boot while paid
+-- test-mode top-ups exist: on that database the dry run's test money would be spendable and withdrawable as real
+-- wallet balance (firstlaunch-1, deploy-3).
+ALTER TABLE topups ADD COLUMN IF NOT EXISTS key_mode TEXT CHECK (key_mode IN ('live', 'test'));

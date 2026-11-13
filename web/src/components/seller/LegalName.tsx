@@ -6,16 +6,38 @@ import { ApiError, friendlyError, patch } from '../../lib/api';
 import { useToast } from '../toast';
 import { Button, Card, Field, Input } from '../ui';
 
-/**
- * Joiners (ZWNJ U+200C, ZWJ U+200D) at the end, and spaces. A joiner right after a combining mark is kept: the
- * virama + ZWJ that ends "മേനോന്‍" is how older Malayalam keyboards write the chillu ൻ, so dropping it would print
- * "മേനോന്" (a different spelling). Anywhere else at the edges a joiner means nothing.
- */
-const EDGE_END = /(?:\s|(?<!\p{M})[\u200C\u200D])+$/u;
-const EDGE_START = /^[\s\u200C\u200D]+/;
+const isJoiner = (c: string) => c === '‌' || c === '‍';
+const WHITESPACE = /\s/u;
+const COMBINING_MARK = /^\p{M}$/u;
+/** The character (a whole code point) that ends just before index `i` of `s`. */
+function charBefore(s: string, i: number): string {
+  const lo = s.charCodeAt(i - 1);
+  if (lo >= 0xdc00 && lo <= 0xdfff && i >= 2) {
+    const hi = s.charCodeAt(i - 2);
+    if (hi >= 0xd800 && hi <= 0xdbff) return s.slice(i - 2, i);
+  }
+  return s.slice(i - 1, i);
+}
 
-/** "  Arjun   Mehta " -> "Arjun Mehta": what the server stores. */
-export const cleanLegalName = (s: string) => s.replace(EDGE_START, '').replace(EDGE_END, '').replace(/\s+/g, ' ');
+/**
+ * "  Arjun   Mehta " -> "Arjun Mehta": what the server stores (server/src/routes/seller.ts trimLegalName, the same loop).
+ * Spaces and joiners (ZWNJ U+200C, ZWJ U+200D) go at the start; at the end spaces go, and so does a joiner unless it
+ * follows a combining mark: the virama + ZWJ that ends a name like Menon in Malayalam is how older keyboards write the
+ * chillu letter, so dropping it would print a different spelling. A plain loop, not a regex: a lookbehind doesn't parse
+ * on iOS before 16.4 (the whole seller section would fail to load), and an end-anchored regex is slow on long input.
+ */
+export function cleanLegalName(raw: string): string {
+  let start = 0;
+  while (start < raw.length && (WHITESPACE.test(raw[start]) || isJoiner(raw[start]))) start++;
+  const s = raw.slice(start);
+  let end = s.length;
+  while (end > 0) {
+    const c = s[end - 1];
+    if (WHITESPACE.test(c) || (isJoiner(c) && !(end > 1 && COMBINING_MARK.test(charBefore(s, end - 1))))) end--;
+    else break;
+  }
+  return s.slice(0, end).replace(/\s+/g, ' ');
+}
 /**
  * Same characters the server accepts: letters in any script, digits, spaces and . , & ' ( ) / -, plus the zero-width
  * joiner and non-joiner (U+200D, U+200C) that Indian-language keyboards put inside Malayalam, Devanagari, Bengali and

@@ -3,10 +3,37 @@
 // holds buyer funds in its own bank account (RBI payment-aggregator rules).
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { AppConfig } from '../config.ts';
+import type { Queryable } from '../db/index.ts';
 
 const API = 'https://api.razorpay.com/v1';
 
 export const razorpayEnabled = (c: AppConfig) => Boolean(c.razorpay.keyId && c.razorpay.keySecret);
+
+/** 'live' (rzp_live_...) or 'test' (rzp_test_...) from the key id; null for anything else. Stored on each top-up (topups.key_mode). */
+export function razorpayKeyMode(keyId: string | undefined): 'live' | 'test' | null {
+  if (keyId?.startsWith('rzp_live_')) return 'live';
+  if (keyId?.startsWith('rzp_test_')) return 'test';
+  return null;
+}
+
+/**
+ * Pre-launch audit firstlaunch-1 / deploy-3: the dry run pays with Razorpay TEST keys, and a test payment credits the
+ * wallet like a real one. On a database that goes live with those credits, test money is spendable and withdrawable
+ * as real balance. With live keys, the preflight fails (✗) and the server warns at boot while this is above zero.
+ * Paid ('paid' = credited) top-ups whose key_mode is 'test' (needs migration 008).
+ */
+export async function countPaidTestTopups(q: Queryable): Promise<number> {
+  const { rows } = await q.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM topups WHERE key_mode = 'test' AND status = 'paid'`);
+  return rows[0]?.n ?? 0;
+}
+
+/** The preflight's ✗ line and the boot warning for paid test-mode top-ups on a server with live keys. */
+export function testMoneyProblem(n: number): string {
+  return (
+    `This database holds ${n} top-up${n === 1 ? '' : 's'} paid with Razorpay TEST keys (the dry run). Going live on it would turn test ` +
+    'money into real wallet balances: point DATABASE_URL at a fresh, empty database (docs/GO-LIVE.md step 6).'
+  );
+}
 
 /**
  * Every event the webhook must be subscribed to (SECURITY-13). Without the refund and dispute events a

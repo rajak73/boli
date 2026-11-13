@@ -7,6 +7,7 @@ import { useConfirm } from '../../components/seller/useConfirm';
 import { Badge, Button, Card, Empty, Field, Input, PageSpinner, Select, Sheet, Tabs } from '../../components/ui';
 import { get, patch, post } from '../../lib/api';
 import { catLabel, dateTimeIst, when } from '../../lib/format';
+import { bpsPercent, usePolicyRules } from '../legal/rules';
 import { AuditList, BankReveal, DELETED_USER, ErrorLine, isDeletedUser, phoneText, REFUND_UNSHIPPED_HINT, shouldClose, useAdminAction, type AuditRow } from './shared';
 
 /** 'closed': the seller deleted their account (round 3); hidden from buyers like a suspended store. */
@@ -106,7 +107,11 @@ function SellerDetail({ s, onChanged }: { s: AdminSeller; onChanged: () => void 
   const [busy, setBusy] = useState<string | null>(null);
   const [history, setHistory] = useState<AuditRow[] | null>(null);
   const [terms, setTerms] = useState({ commission: bpsToPercentInput(s.commissionBps), level: s.level, founding: s.founding });
-  const [custom, setCustom] = useState('8');
+  // The standard rate is the server's (COMMISSION_BPS), the same one the Seller Terms quote (pre-launch audit firstlaunch-4).
+  const standardBps = usePolicyRules().raw.standardCommissionBps;
+  // null until the admin types: the field shows the standard rate, also once the server's rules arrive after mount.
+  const [customTyped, setCustom] = useState<string | null>(null);
+  const custom = customTyped ?? bpsToPercentInput(standardBps);
 
   useEffect(() => {
     get<AuditRow[]>(`/admin/audit?targetId=${encodeURIComponent(s.userId)}`)
@@ -156,7 +161,7 @@ function SellerDetail({ s, onChanged }: { s: AdminSeller; onChanged: () => void 
           <h4 className="text-sm font-bold">Approve</h4>
           <div className="grid grid-cols-2 gap-2">
             <Button size="sm" variant="good" loading={busy === 'approve-true-0'} disabled={!!busy} onClick={() => approve(true, 0)}>Founding · 0%</Button>
-            <Button size="sm" variant="secondary" loading={busy === 'approve-false-800'} disabled={!!busy} onClick={() => approve(false, 800)}>Standard · 8%</Button>
+            <Button size="sm" variant="secondary" loading={busy === `approve-false-${standardBps}`} disabled={!!busy} onClick={() => approve(false, standardBps)}>Standard · {bpsPercent(standardBps)}</Button>
           </div>
           <div className="flex items-end gap-2">
             <Field label="Custom commission (%)"><Input inputMode="decimal" value={custom} onChange={(e) => setCustom(cleanRupeeInput(e.target.value))} /></Field>

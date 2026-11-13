@@ -45,19 +45,34 @@ if command -v getent >/dev/null && ! getent hosts "www.$DOMAIN" >/dev/null; then
   echo "      until then Caddy logs certificate errors for www (the main site is not affected)."
 fi
 
-# Don't cut a running auction short by accident.
-if [ "$force" = 0 ]; then
-  live=$(docker run --rm "$NODE_IMAGE" node -e "
+# Docker Compose cuts an unquoted value at " #" (it reads the rest as a comment): "Door #4" would become "Door".
+unquoted_hash=$(grep -nE "^[A-Z0-9_]+=[^'\"].* #" production.env || true)
+if [ -n "$unquoted_hash" ]; then
+  echo "These lines in deploy/production.env have \" #\" in an unquoted value, which Docker would cut off there:"
+  echo "$unquoted_hash" | sed 's/^/  line /'
+  echo "Put the value in single quotes, e.g. COMPANY_ADDRESS='2nd Floor, #12, 1st Main Road, Bengaluru 560034'."
+  exit 1
+fi
+
+# Don't cut a running auction short by accident: checked now (fail fast) and again right before the restart.
+live_shows() {
+  docker run --rm "$NODE_IMAGE" node -e "
     fetch('${PUBLIC_URL}/api/home', { signal: AbortSignal.timeout(8000) })
       .then((r) => (r.ok ? r.json() : { live: [] }))
       .then((j) => console.log(Array.isArray(j.live) ? j.live.length : 0), () => console.log(0));
-  " 2>/dev/null || echo 0)
+  " 2>/dev/null || echo 0
+}
+guard_live_shows() {
+  [ "$force" = 1 ] && return 0
+  local live
+  live=$(live_shows)
   if [ "${live:-0}" != "0" ]; then
     echo "A show is live right now ($live). Deploying restarts the server: the lot on screen is paused and its bids"
     echo "are released. Deploy after the show ends, or run again with --force."
     exit 1
   fi
-fi
+}
+guard_live_shows
 
 echo "==> Building the image"
 docker compose build app
@@ -67,6 +82,7 @@ if [ "$preflight" = 1 ]; then
   docker compose run --rm --no-deps app npm run --silent preflight
 fi
 
+guard_live_shows # the build and the checks took minutes: a show may have started meanwhile
 echo "==> Starting: the old container stops first, then the new one migrates the database and starts"
 docker compose up -d --remove-orphans
 

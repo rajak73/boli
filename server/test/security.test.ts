@@ -73,7 +73,9 @@ describe('configuration fails closed (PROD-2, SECURITY-3, FLOWS-17, MONEY-6, PRO
     expect(problems({ ...prod, DATA_ENCRYPTION_KEY: undefined }).join()).toMatch(/DATA_ENCRYPTION_KEY is required/);
     expect(problems({ ...prod, DATA_ENCRYPTION_KEY: 'not-hex' }).join()).toMatch(/64 hex/);
     expect(problems({ ...prod, DATABASE_URL: undefined }).join()).toMatch(/DATABASE_URL is required/);
-    expect(problems({ ...prod, DATABASE_URL: undefined, ALLOW_PGLITE: '1' })).toEqual([]);
+    // deploy-2 / login-4: the embedded database only with an absolute PGLITE_DIR (never the in-app default).
+    expect(problems({ ...prod, DATABASE_URL: undefined, ALLOW_PGLITE: '1' }).join()).toMatch(/ALLOW_PGLITE=1 needs PGLITE_DIR/);
+    expect(problems({ ...prod, DATABASE_URL: undefined, ALLOW_PGLITE: '1', PGLITE_DIR: '/var/lib/boli/pglite' })).toEqual([]);
     expect(problems({ ...prod, UPLOADS_DIR: undefined }).join()).toMatch(/image storage/);
     expect(problems({ ...prod, UPLOADS_DIR: undefined, S3_BUCKET: 'b' }).join()).toMatch(/half configured/);
     const s3 = { S3_BUCKET: 'boli', S3_REGION: 'auto', S3_ACCESS_KEY: 'k', S3_SECRET_KEY: 's', S3_ENDPOINT: 'https://acc.r2.cloudflarestorage.com' };
@@ -267,11 +269,12 @@ describe('OTP abuse limits (SECURITY-9, PROD-18)', () => {
     expect(rows).toHaveLength(0);
   });
 
-  it('enforces the per-phone cooldown with Retry-After', async () => {
+  it('enforces the cooldown per phone and network with Retry-After; another network is not held by it (login-2)', async () => {
     expect((await req('9811100002', '203.0.113.2')).status).toBe(503);
-    const again = await req('9811100002', '203.0.113.3');
+    const again = await req('9811100002', '203.0.113.2');
     expect(again.status).toBe(429);
     expect(Number(again.headers['retry-after'])).toBeGreaterThan(0);
+    expect((await req('9811100002', '203.0.113.3')).status).toBe(503);
   });
 
   it("doesn't let an IP that is over its limit burn a victim's phone quota", async () => {
@@ -283,18 +286,24 @@ describe('OTP abuse limits (SECURITY-9, PROD-18)', () => {
     expect((await req('9811100003', '192.0.2.44')).status).toBe(503);
   });
 
-  it('limits wrong guesses per phone across codes and networks while a code is live', async () => {
+  it("locks a code after 5 wrong guesses from anywhere, but other networks' guesses never block the owner's next code (login-2)", async () => {
     const phone = '9811100004';
-    for (let round = 0; round < 3; round++) {
-      await a.db.query(
+    const fresh = () =>
+      a.db.query(
         `INSERT INTO otp_codes (phone, code, expires_at, attempts) VALUES ($1, '654321', now() + interval '5 minutes', 0)
          ON CONFLICT (phone) DO UPDATE SET attempts = 0, expires_at = EXCLUDED.expires_at`,
         [phone],
       );
+    for (let round = 0; round < 3; round++) {
+      await fresh();
       for (let i = 0; i < 5; i++) await a.call('POST', '/api/auth/otp/verify', null, { phone, code: '000000' }, { remoteAddress: `192.0.2.${round * 10 + i}` });
     }
-    const r = await a.call('POST', '/api/auth/otp/verify', null, { phone, code: '654321' }, { remoteAddress: '192.0.2.200' });
-    expect(r.status).toBe(429);
+    const locked = await a.call('POST', '/api/auth/otp/verify', null, { phone, code: '654321' }, { remoteAddress: '192.0.2.200' });
+    expect(locked).toMatchObject({ status: 400, body: { code: 'OTP_LOCKED' } });
+    // 15 wrong guesses from other networks used to refuse the owner's correct code for 10 minutes (429).
+    await fresh();
+    const ok = await a.call('POST', '/api/auth/otp/verify', null, { phone, code: '654321' }, { remoteAddress: '192.0.2.200' });
+    expect(ok.status).toBe(200);
   });
 
   it("can't lock the owner of a number out of login (SECURITY-9)", async () => {

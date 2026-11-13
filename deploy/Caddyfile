@@ -1,5 +1,5 @@
 # Caddy gets and renews the HTTPS certificate (Let's Encrypt) and forwards everything to the app.
-# WebSockets (live bidding) pass through automatically. DOMAIN comes from ./deploy.sh.
+# WebSockets (live bidding) pass through automatically. DOMAIN comes from deploy/.env (written by deploy.sh).
 
 {$DOMAIN} {
 	encode zstd gzip
@@ -9,18 +9,30 @@
 		max_size 25MB
 	}
 
+	# One app process, so no active health checks: with a single upstream they can't fail over, they could only
+	# turn a 2-second database hiccup into seconds of "503" for the whole site (pre-launch audit, runtime-3).
+	# While the app restarts (a deploy), requests wait up to 5 s for it instead of failing at once.
 	reverse_proxy app:8080 {
-		health_uri /api/ready
-		health_interval 15s
+		lb_try_duration 5s
+		lb_try_interval 250ms
 	}
 
+	# Access log (docker compose logs caddy). Search terms (?q=, e.g. a phone number an admin looked up) are redacted;
+	# Caddy already redacts the Authorization and Cookie headers by itself.
 	log {
 		output stdout
-		format console
+		format filter {
+			wrap console
+			fields {
+				request>uri query {
+					replace q REDACTED
+				}
+			}
+		}
 	}
 }
 
-# www.yourdomain -> yourdomain (needs a DNS record for www too; harmless without one).
+# www.yourdomain -> yourdomain (needs a DNS record for www too; deploy.sh notes when it's missing).
 www.{$DOMAIN} {
 	redir https://{$DOMAIN}{uri} permanent
 }

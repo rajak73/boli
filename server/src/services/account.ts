@@ -27,7 +27,8 @@ export type AccountBusyCode =
   | 'OPEN_DISPUTES'
   | 'SELLER_OPEN_ORDERS'
   | 'SELLER_UNSETTLED'
-  | 'LIVE_SHOW';
+  | 'LIVE_SHOW'
+  | 'LAST_ADMIN';
 
 export interface AccountBusyReason {
   code: AccountBusyCode;
@@ -390,6 +391,20 @@ export async function accountBusyReasons(q: Queryable, userId: string): Promise<
     const { rows: live } = await q.query<{ title: string }>(`SELECT title FROM shows WHERE seller_id = $1 AND status = 'live' LIMIT 1`, [userId]);
     if (live[0]) reasons.push({ code: 'LIVE_SHOW', message: `Your show “${live[0].title}” is live. End it first.` });
   }
+  // Pre-launch audit firstlaunch-9: the last admin (not banned, not deleted) can't remove themselves, as the admin CLI's
+  // revoke refuses it too: nobody could run the platform afterwards. deleteAccount locks the admins before this runs.
+  const { rows: admin } = await q.query<{ is_admin: boolean; others: number }>(
+    `SELECT u.is_admin,
+            (SELECT COUNT(*)::int FROM users o WHERE o.is_admin AND NOT o.banned AND o.deleted_at IS NULL AND o.id <> u.id) AS others
+     FROM users u WHERE u.id = $1`,
+    [userId],
+  );
+  if (admin[0]?.is_admin && admin[0].others === 0) {
+    reasons.push({
+      code: 'LAST_ADMIN',
+      message: 'You’re the only admin. Make someone else an admin first: on the server, npm run admin -- grant <their phone>.',
+    });
+  }
   return reasons;
 }
 
@@ -419,6 +434,9 @@ export class AccountBusyError extends HttpError {
  */
 export async function deleteAccount(ctx: Ctx, userId: string): Promise<{ deleted: true }> {
   const out = await ctx.db.tx(async (q) => {
+    // The admins first, in id order, as the admin CLI's revoke locks them: two last admins deleting themselves at once
+    // can't both pass the LAST_ADMIN check, and the same lock order can't deadlock (firstlaunch-9).
+    await q.query('SELECT id FROM users WHERE is_admin AND deleted_at IS NULL ORDER BY id FOR UPDATE');
     const { rows: users } = await q.query<{ id: string; phone: string; handle: string; deleted_at: string | null; banned: boolean }>(
       'SELECT id, phone, handle, deleted_at, banned FROM users WHERE id = $1 FOR UPDATE',
       [userId],

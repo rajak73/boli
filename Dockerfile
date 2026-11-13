@@ -26,6 +26,10 @@ COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/server ./server
 COPY --from=build --chown=node:node /app/web/package.json ./web/package.json
 COPY --from=build --chown=node:node /app/web/dist ./web/dist
+# deploy/ travels along for deploy/db-ca.pem: your database provider's CA certificate, if you saved one there
+# (DATABASE_URL ...?sslmode=verify-full&sslrootcert=/app/deploy/db-ca.pem; docs/GO-LIVE.md step 2).
+# production.env, deploy/.env and backups never enter the image (.dockerignore).
+COPY --from=build --chown=node:node /app/deploy ./deploy
 # Uploaded photos when S3/R2 isn't configured (mount a volume here; deploy/docker-compose.yml does).
 RUN mkdir -p /data/uploads && chown -R node:node /data
 USER node

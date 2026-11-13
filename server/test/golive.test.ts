@@ -15,7 +15,7 @@ import { uid } from '../src/lib/util.ts';
 import {
   createSmsSender,
   MSG91_OTP_URL,
-  OTP_SMS_TEMPLATE,
+  DLT_SMS_TEMPLATE, OTP_SMS_TEMPLATE,
   OTP_TTL_MINUTES,
   SMS_REQUIRED_PROBLEM,
   SMS_TIMEOUT_MS,
@@ -404,7 +404,7 @@ describe('admin CLI (go-live 2: npm run admin -w server -- grant|revoke|list)', 
     const id = await addUser('9876500002', 'meera_r');
     const r = await run('grant', '+91', '98765', '00002'); // npm run admin -- grant +91 98765 00002 (unquoted)
     expect(r.code).toBe(0);
-    expect(r.out).toBe('✓ @meera_r (User 1), +91 98765 00002 is now an admin. The Admin tab appears after they reload the site.');
+    expect(r.out).toBe('✓ @meera_r (User 1), +91 98765 00002 is now an admin. Reload the site and open Me → Admin console.');
     expect(await isAdmin(id)).toBe(true);
     const rows = await audits(id);
     expect(rows).toHaveLength(1);
@@ -598,7 +598,10 @@ describe('preflight CLI (go-live 3: npm run preflight -w server)', () => {
     );
     expect(ok.some((t) => /^Reachable: PostgreSQL \d+/.test(t))).toBe(true);
     expect(by(checks, 'info')).toContain('No test SMS sent: add --sms-to <your phone> to text one real code');
-    expect(by(checks, 'info')).toContain(`The OTP template registered on the DLT portal must read: ${OTP_SMS_TEMPLATE}`);
+    // login-5: the DLT portal's text has {#var#} where the code goes; MSG91's copy has ##OTP##.
+    expect(by(checks, 'info')).toContain(
+      `The OTP template registered on the DLT portal must read: ${DLT_SMS_TEMPLATE} (MSG91's own copy of the template writes ##OTP## where the code goes)`,
+    );
 
     // Read-only: a READ ONLY transaction and SELECTs, nothing else.
     expect(rec.sql[0]).toBe('SET TRANSACTION READ ONLY');

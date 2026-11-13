@@ -1,9 +1,10 @@
 // Login codes (OTP) by SMS through an Indian gateway: MSG91 or 2Factor (go-live kit G1).
 //
 // DLT: Indian carriers only deliver a commercial SMS whose text matches a template the sender registered on a DLT
-// portal. The text therefore lives with the provider (MSG91: the template id; 2Factor: the template name) and must
-// read exactly OTP_SMS_TEMPLATE below (docs/GO-LIVE.md gives the founder the same text); the provider fills in
-// ##OTP##. The "5 minutes" in it is OTP_TTL_MINUTES, the same constant routes/auth.ts stores codes with.
+// portal. The text therefore lives with the provider (MSG91: the template id; 2Factor: the template name). On the DLT
+// portal it reads DLT_SMS_TEMPLATE below, with {#var#} where the code goes; MSG91's copy reads OTP_SMS_TEMPLATE, with
+// ##OTP## there, which MSG91 fills in (docs/GO-LIVE.md gives the founder both). The "5 minutes" in it is
+// OTP_TTL_MINUTES, the same constant routes/auth.ts stores codes with.
 //
 // The code is a login secret: it is never logged and never put in an error message. Provider answers are scrubbed
 // of it (and of the API key and the phone number) before anything logs them, and transport errors are reduced to
@@ -13,8 +14,13 @@
 
 /** How long a login code works (otp_codes.expires_at). The DLT template text says the same. */
 export const OTP_TTL_MINUTES = 5;
-/** The OTP template text to register on the DLT portal and with the provider (##OTP## is the code). */
+/** The OTP template as the provider stores it: MSG91 writes the code as ##OTP## (and fills it in). */
 export const OTP_SMS_TEMPLATE = `##OTP## is your Boli login code. It expires in ${OTP_TTL_MINUTES} minutes. Do not share it with anyone.`;
+/**
+ * The same template as it is registered on the DLT portal, where the code is written {#var#} (login-5). A DLT template
+ * with a literal ##OTP## never matches a real text, so carriers drop every login code.
+ */
+export const DLT_SMS_TEMPLATE = OTP_SMS_TEMPLATE.replace('##OTP##', '{#var#}');
 /** A provider that has not answered in this time has failed (the login screen says "try again in a minute"). */
 export const SMS_TIMEOUT_MS = 5_000;
 

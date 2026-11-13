@@ -65,6 +65,8 @@ export const ACCOUNT_BUSY_FIX: Record<string, { to: string; label: string; text:
   SELLER_OPEN_ORDERS: { to: '/seller/orders', label: 'Ship my orders', text: 'Buyers are still waiting for orders from your store.' },
   SELLER_UNSETTLED: { to: '/seller', label: 'See my payouts', text: 'Some of your sales haven’t been paid out to you yet.' },
   LIVE_SHOW: { to: '/seller', label: 'See my shows', text: 'One of your shows is live right now.' },
+  // Pre-launch audit firstlaunch-9: the last admin can't delete their account (admins are granted on the server).
+  LAST_ADMIN: { to: '/admin', label: 'Open the admin console', text: 'You’re the only admin. Make someone else an admin first.' },
 };
 
 /** A reason this app doesn't know yet (a newer server), or one only support can settle. */

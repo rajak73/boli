@@ -7,8 +7,9 @@ import { authMiddleware, signToken } from '../lib/auth.ts';
 import { parseDeviceId, recordDevice } from '../lib/devices.ts';
 import { handleLooksLikePhone } from '../lib/moderation.ts';
 import { logError } from '../lib/observability.ts';
-import { tooMany, type LimitRule, type RateLimiter } from '../lib/ratelimit.ts';
+import { tooMany, type LimitHit, type LimitRule, type RateLimiter } from '../lib/ratelimit.ts';
 import { badRequest, HttpError, uid } from '../lib/util.ts';
+import { createAdminAlert, pushNotifications } from '../services/notifications.ts';
 import { maskPhone, OTP_TTL_MINUTES, SmsError, type SmsSender } from '../services/sms.ts';
 
 /** Accepts autofilled formats: "98765 43210", "+91 98765-43210", "09876543210". */
@@ -26,35 +27,62 @@ export const phoneSchema = z.preprocess(
 
 const MAX_ATTEMPTS = 5;
 
+/** Code requests for one phone from one network (IP) per hour. */
+export const OTP_REQUESTS_PER_PHONE_IP_HOUR = 5;
+/** Code requests for one phone from all networks together per hour: only a ceiling against SMS bombing. */
+export const OTP_REQUESTS_PER_PHONE_HOUR = 15;
+/** The window of the SMS volume alert (OTP_SMS_ALERT_PER_HOUR), and the least time between two alerts. */
+export const SMS_ALERT_WINDOW_MS = 3_600_000;
+
 // OTP abuse protection: SMS costs money and codes are guessable in bulk.
 // All limits for a request are checked first and recorded only when every one passes, so an IP that
 // is already over its limit can't burn a victim's per-phone quota.
 //
 // Per-IP ceilings are deliberately high: Indian mobile carriers put many users behind one CGNAT address,
-// so a login burst during a promotion must not hit them. The tight limits are per phone and per
-// (phone, ip), which a third party on another network can't use against the owner of a number.
+// so a login burst during a promotion must not hit them. The cooldown and the tight hourly limit on code requests
+// are per (phone, ip): someone hammering a victim's number from their own network only throttles themselves, so
+// they can't lock the owner out (pre-launch audit login-2). The one limit per phone alone, OTP_REQUESTS_PER_PHONE_HOUR
+// from all networks together, only stops SMS bombing. An attacker on several networks can still use that up; closing
+// it needs a challenge (e.g. Turnstile) once a phone sees requests from several networks.
 type KeyedRule = LimitRule & { key: 'phone' | 'ip' | 'phone+ip'; message?: string };
-const REQUEST_RULES: KeyedRule[] = [
-  { name: 'otp-req-phone-cooldown', key: 'phone', max: 1, windowMs: 30_000, message: 'Please wait 30 seconds before asking for another code.' },
-  { name: 'otp-req-phone', key: 'phone', max: 5, windowMs: 3_600_000, message: 'Too many codes for this number. Try again in an hour.' },
-  { name: 'otp-req-ip', key: 'ip', max: 300, windowMs: 3_600_000 },
+/** One code request per phone and network every 30 s. Its window is also the retry hint of a failed send (502 SMS_FAILED). */
+const REQUEST_COOLDOWN: KeyedRule = {
+  name: 'otp-req-cooldown', key: 'phone+ip', max: 1, windowMs: 30_000, message: 'Please wait 30 seconds before asking for another code.',
+};
+/** The hourly quotas of a phone. A text the provider refused gives its hit back (login-3); the cooldown stays. */
+const REQUEST_QUOTAS: KeyedRule[] = [
+  { name: 'otp-req-phone-ip', key: 'phone+ip', max: OTP_REQUESTS_PER_PHONE_IP_HOUR, windowMs: 3_600_000, message: 'Too many codes for this number. Try again in an hour.' },
+  { name: 'otp-req-phone', key: 'phone', max: OTP_REQUESTS_PER_PHONE_HOUR, windowMs: 3_600_000, message: 'Too many codes were sent to this number. Try again in an hour.' },
 ];
+const REQUEST_RULES: KeyedRule[] = [REQUEST_COOLDOWN, ...REQUEST_QUOTAS, { name: 'otp-req-ip', key: 'ip', max: 300, windowMs: 3_600_000 }];
 /**
  * Checked before the code is looked at. Keyed on (phone, ip) and ip only: an attacker hammering a victim's
  * number from their own network throttles themselves, never the victim's correct code (SECURITY-9).
+ * There is deliberately no limit on guesses per phone alone: anyone could use it to make the owner's correct code
+ * fail (login-2). Guessing stays bounded without it: a code allows MAX_ATTEMPTS guesses (otp_codes.attempts, from any
+ * network), and a phone gets at most OTP_REQUESTS_PER_PHONE_HOUR codes an hour, so at most 75 guesses an hour at one
+ * of 900,000 codes.
  */
 const VERIFY_RULES: KeyedRule[] = [
   { name: 'otp-verify-phone-ip', key: 'phone+ip', max: 10, windowMs: 600_000, message: 'Too many attempts. Request a new code in a few minutes.' },
   { name: 'otp-verify-ip', key: 'ip', max: 300, windowMs: 600_000 },
 ];
-/**
- * Wrong guesses against a live code, per phone, from any network. Only recorded for a wrong guess on a live
- * code and only enforced while a live code exists, so it can't be raised (or used to lock anyone out) when
- * the owner has no code pending. Each code also allows MAX_ATTEMPTS guesses (otp_codes.attempts).
- */
-const VERIFY_PHONE_RULE: KeyedRule = {
-  name: 'otp-verify-phone', key: 'phone', max: 10, windowMs: 600_000, message: 'Too many attempts. Request a new code in a few minutes.',
-};
+
+/** Login texts sent in the last hour, counted per minute (the SMS volume alert needs no more precision). */
+class HourlyCount {
+  private buckets: { minute: number; n: number }[] = [];
+  /** Counts one at `now` (ms) and returns the count of the last 60 minutes, this one included. */
+  add(now: number): number {
+    const minute = Math.floor(now / 60_000);
+    const i = ((minute % 60) + 60) % 60;
+    const b = this.buckets[i];
+    if (b && b.minute === minute) b.n += 1;
+    else this.buckets[i] = { minute, n: 1 };
+    let total = 0;
+    for (const x of this.buckets) if (x && minute - x.minute < 60 && x.minute <= minute) total += x.n;
+    return total;
+  }
+}
 
 const HANDLE_CHARS = 'abcdefghijkmnpqrstuvwxyz23456789';
 /** Random public handle; never derived from the phone number. */
@@ -87,19 +115,51 @@ export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter; sms?: SmsSend
     const ip = req.ip ?? 'unknown';
     return rule.key === 'phone' ? phone : rule.key === 'ip' ? ip : `${phone}|${ip}`;
   };
-  const enforce = (rules: KeyedRule[], req: Request, phone: string) => {
-    if (!limitsOn()) return;
+  /** Checks every rule, then records them all. Returns the hits, so a text the provider refused can give its quota back. */
+  const enforce = (rules: KeyedRule[], req: Request, phone: string): { rule: KeyedRule; key: string; hit: LimitHit }[] => {
+    if (!limitsOn()) return [];
     const keyed = rules.map((rule) => ({ rule, key: keyOf(rule, req, phone) }));
     for (const { rule, key } of keyed) {
       const wait = deps.limiter.check(rule, key);
       if (wait) throw tooMany(wait, rule.message);
     }
-    for (const { rule, key } of keyed) deps.limiter.record(rule, key);
+    return keyed.map(({ rule, key }) => ({ rule, key, hit: deps.limiter.record(rule, key) }));
+  };
+
+  // SMS volume alert: a drain spread over many networks passes every per-phone and per-IP limit and can empty the
+  // prepaid SMS balance, after which MSG91 still answers "success" and every login silently fails. More than
+  // OTP_SMS_ALERT_PER_HOUR texts in an hour alerts the admins, at most once an hour. Logins are never refused for it
+  // (that would be a self-inflicted outage).
+  const sentTexts = new HourlyCount();
+  let lastVolumeAlertAt: number | null = null;
+  const countSentText = () => {
+    const threshold = ctx.config.otpSmsAlertPerHour;
+    if (!threshold) return;
+    const now = ctx.clock();
+    const count = sentTexts.add(now);
+    if (count <= threshold || (lastVolumeAlertAt !== null && now - lastVolumeAlertAt < SMS_ALERT_WINDOW_MS)) return;
+    lastVolumeAlertAt = now;
+    console.warn(`[auth] ${count} login texts sent in the last hour (more than OTP_SMS_ALERT_PER_HOUR=${threshold}): alerting the admins`);
+    void (async () => {
+      try {
+        const pending = await createAdminAlert(ctx.db, {
+          title: 'Unusually many login texts',
+          body:
+            `${count} login codes were texted in the last hour (the alert is set at ${threshold}, OTP_SMS_ALERT_PER_HOUR). If that isn't ` +
+            "real sign-up traffic, someone may be draining your SMS balance: check the delivery logs and the balance in your SMS " +
+            "provider's dashboard. Logins are not limited because of this alert. The next one comes an hour from now at the earliest.",
+          link: '/admin',
+        });
+        pushNotifications(ctx.emit, pending);
+      } catch (err) {
+        logError('auth', err, { during: 'sms volume alert' });
+      }
+    })();
   };
 
   r.post('/otp/request', async (req, res) => {
     const phone = phoneSchema.parse(req.body?.phone);
-    enforce(REQUEST_RULES, req, phone);
+    const hits = enforce(REQUEST_RULES, req, phone);
     // Dev mode: the fixed DEV_OTP and no text. Everywhere else the code goes out by SMS (services/sms.ts).
     const sms = ctx.config.devOtp ? null : (deps.sms ?? null);
     if (!ctx.config.devOtp && !sms) {
@@ -128,9 +188,21 @@ export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter; sms?: SmsSend
         // retry resends the same code.
         const safe = err instanceof SmsError ? err : new Error(`SMS send failed (${(err as Error | null)?.name ?? 'unknown error'})`);
         logError('auth', safe, { during: 'otp sms', provider: sms.provider, status: err instanceof SmsError ? err.status : undefined, phone: maskPhone(phone) });
-        const cooldown = REQUEST_RULES.find((rule) => rule.name === 'otp-req-phone-cooldown')!;
-        throw new HttpError(502, 'SMS_FAILED', "We couldn't send the code. Try again in a minute.", limitsOn() ? { retryAfterSeconds: cooldown.windowMs / 1000 } : undefined);
+        // A definitive refusal (the provider answered: an HTTP error, or MSG91's HTTP 200 with type "error") sent nothing,
+        // so it gives the phone's hourly quotas back, or users who retry while the provider is down are locked out for an
+        // hour after it recovers (login-3). The 30 s cooldown stays (so retryAfterSeconds below holds). A timeout or a
+        // network error (status 0) keeps counting: that text may still arrive.
+        if (err instanceof SmsError && err.status > 0) {
+          for (const h of hits) if (REQUEST_QUOTAS.includes(h.rule)) deps.limiter.unrecord(h.rule, h.key, h.hit);
+        }
+        throw new HttpError(
+          502,
+          'SMS_FAILED',
+          "We couldn't send the code. Try again in a minute.",
+          limitsOn() ? { retryAfterSeconds: REQUEST_COOLDOWN.windowMs / 1000 } : undefined,
+        );
       }
+      countSentText();
     } else {
       console.log(`[auth] DEV OTP for ${phone}: ${ctx.config.devOtp}`);
     }
@@ -147,17 +219,6 @@ export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter; sms?: SmsSend
       .nullish()
       .parse(req.body?.acceptedTermsVersion);
     enforce(VERIFY_RULES, req, phone);
-    if (limitsOn()) {
-      const wait = deps.limiter.check(VERIFY_PHONE_RULE, phone);
-      if (wait) {
-        // Over the cross-network guess budget: refuse only while a code is live (an unguessable state otherwise).
-        const { rows: live } = await ctx.db.query(
-          `SELECT 1 FROM otp_codes WHERE phone = $1 AND attempts < ${MAX_ATTEMPTS} AND expires_at > now()`,
-          [phone],
-        );
-        if (live[0]) throw tooMany(wait, VERIFY_PHONE_RULE.message);
-      }
-    }
 
     // Count the attempt atomically before comparing: parallel guesses can't all slip under the limit.
     const { rows } = await ctx.db.query<{ code: string; attempts: number }>(
@@ -172,7 +233,6 @@ export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter; sms?: SmsSend
       throw badRequest('OTP_EXPIRED', 'OTP expired, request a new one');
     }
     if (!sameCode(otp.code, code)) {
-      if (limitsOn()) deps.limiter.record(VERIFY_PHONE_RULE, phone);
       throw badRequest('OTP_WRONG', 'Wrong OTP', { attemptsLeft: Math.max(0, MAX_ATTEMPTS - otp.attempts) });
     }
 

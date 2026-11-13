@@ -119,6 +119,8 @@ export interface Realtime {
   stop(): void;
   /** People watching a show: distinct logged-in users plus guest sockets, not counting the host. */
   viewerCount(showId: string): number;
+  /** Anyone at all is connected to the show's room, the host's Studio included (pre-launch audit firstlaunch-3). */
+  roomOccupied(showId: string): boolean;
 }
 
 export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {}): Realtime {
@@ -178,6 +180,8 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
     }
     return people.size;
   };
+
+  const roomOccupied = (showId: string): boolean => ((io.sockets.adapter.rooms.get(showRoom(showId)) as Set<unknown> | undefined)?.size ?? 0) > 0;
 
   // Broadcast viewer counts at most twice a second per show.
   const broadcastViewers = (showId: string) => {
@@ -611,5 +615,6 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
       reactionCounts.clear();
     },
     viewerCount,
+    roomOccupied,
   };
 }

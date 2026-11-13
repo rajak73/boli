@@ -135,13 +135,15 @@ export async function runJobsOnce(ctx: Ctx): Promise<JobStats> {
       [r.staleLiveShowHours, minIdle, HARD_LIVE_LIMIT_FACTOR],
     );
     for (const s of rows) {
-      let viewers = 0;
+      // Anyone in the room, the host's Studio included: viewerCount leaves the host out, so a host talking to a quiet
+      // room before the first lot used to get the short limit (pre-launch audit firstlaunch-3).
+      let present = false;
       try {
-        viewers = ctx.viewerCount(s.id);
+        present = ctx.viewerCount(s.id) > 0 || (ctx.roomOccupied?.(s.id) ?? false);
       } catch {
-        viewers = 0;
+        present = false;
       }
-      const idleNeeded = s.too_long ? TOO_LONG_IDLE_MINUTES : viewers > 0 ? 2 * r.idleLiveShowMinutes : r.idleLiveShowMinutes;
+      const idleNeeded = s.too_long ? TOO_LONG_IDLE_MINUTES : present ? 2 * r.idleLiveShowMinutes : r.idleLiveShowMinutes;
       if (!s.hard_limit && s.idle_minutes < idleNeeded) continue;
       const why = s.hard_limit
         ? `it was live for more than ${r.staleLiveShowHours * HARD_LIVE_LIMIT_FACTOR} hours`

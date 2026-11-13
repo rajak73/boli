@@ -20,10 +20,11 @@ import { access } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { AccessToken } from 'livekit-server-sdk';
 import { inspectConfig, loadDotEnv, type AppConfig, type Env } from '../config.ts';
-import { createDb, explainDbError, listMigrations, type Db } from '../db/index.ts';
+import { createDb, explainDbError, listMigrations, type Db, type DbTls } from '../db/index.ts';
+import { pgConnection } from '../db/tls.ts';
 import { phoneSchema } from '../routes/auth.ts';
-import { RAZORPAY_WEBHOOK_EVENTS } from '../services/payments.ts';
-import { createSmsSender, describeSms, OTP_SMS_TEMPLATE, SmsError, transportFromFetch, type FetchLike } from '../services/sms.ts';
+import { RAZORPAY_WEBHOOK_EVENTS, razorpayKeyMode, testMoneyProblem } from '../services/payments.ts';
+import { createSmsSender, describeSms, DLT_SMS_TEMPLATE, OTP_SMS_TEMPLATE, SmsError, transportFromFetch, type FetchLike } from '../services/sms.ts';
 import { signV4 } from '../services/storage.ts';
 import { exitWhenFlushed, formatPhone, isEntryPoint } from './entry.ts';
 
@@ -189,7 +190,17 @@ async function databaseChecks(add: Add, { config, env, opts, timeoutMs }: CheckC
     }
     return;
   }
+  // An sslmode / sslrootcert the server can't use is listed under Configuration (the check the server boots with).
+  if (config.databaseUrl && !opts.openDb) {
+    try {
+      pgConnection(config.databaseUrl);
+    } catch {
+      add('info', SEE_CONFIG);
+      return;
+    }
+  }
   const open = opts.openDb ?? ((c: AppConfig) => createDb({ databaseUrl: c.databaseUrl, pgliteDir: c.pgliteDir, poolMax: 1 }));
+  const liveKeys = razorpayKeyMode(config.razorpay.keyId) === 'live';
   let db: Db | undefined;
   try {
     db = await withTimeout(open(config), timeoutMs);
@@ -198,14 +209,41 @@ async function databaseChecks(add: Add, { config, env, opts, timeoutMs }: CheckC
       opened.tx(async (q) => {
         // Belt and braces: a read-only transaction can't write, whatever runs in it.
         await q.query('SET TRANSACTION READ ONLY');
-        const { rows } = await q.query<{ version: string; num: number; has_migrations: boolean; has_users: boolean }>(
+        const { rows } = await q.query<{
+          version: string;
+          num: number;
+          has_migrations: boolean;
+          has_users: boolean;
+          has_topups: boolean;
+          has_key_mode: boolean;
+        }>(
           `SELECT current_setting('server_version') AS version, current_setting('server_version_num')::int AS num,
-                  to_regclass('schema_migrations') IS NOT NULL AS has_migrations, to_regclass('users') IS NOT NULL AS has_users`,
+                  to_regclass('schema_migrations') IS NOT NULL AS has_migrations, to_regclass('users') IS NOT NULL AS has_users,
+                  to_regclass('topups') IS NOT NULL AS has_topups,
+                  EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('topups') AND attname = 'key_mode' AND NOT attisdropped) AS has_key_mode`,
         );
         const v = rows[0];
         const applied = v.has_migrations ? (await q.query<{ version: string }>('SELECT version FROM schema_migrations')).rows.map((r) => r.version) : [];
         const admins = v.has_users ? (await q.query<{ n: number }>('SELECT COUNT(*)::int AS n FROM users WHERE is_admin')).rows[0].n : null;
-        return { version: v.version, num: Number(v.num), applied, admins };
+        // Is this very session encrypted, as the database sees it? (Behind a pooler it sees the pooler's own link.)
+        const ssl = opened.tls
+          ? ((await q.query<{ ssl: boolean }>('SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()')).rows[0]?.ssl ?? null)
+          : null;
+        // Live keys: the dry run's test money must not be on this database (firstlaunch-1). Before migration 008 no
+        // top-up records its key mode.
+        let topups: { test: number; live: number; unknown: number } | null = null;
+        if (liveKeys && v.has_topups) {
+          topups = (
+            await q.query<{ test: number; live: number; unknown: number }>(
+              v.has_key_mode
+                ? `SELECT COUNT(*) FILTER (WHERE key_mode = 'test')::int AS test, COUNT(*) FILTER (WHERE key_mode = 'live')::int AS live,
+                          COUNT(*) FILTER (WHERE key_mode IS NULL)::int AS unknown
+                   FROM topups WHERE provider = 'razorpay' AND status = 'paid'`
+                : `SELECT 0 AS test, 0 AS live, COUNT(*)::int AS unknown FROM topups WHERE provider = 'razorpay' AND status = 'paid'`,
+            )
+          ).rows[0];
+        }
+        return { version: v.version, num: Number(v.num), applied, admins, ssl, topups };
       }),
       timeoutMs,
     );
@@ -230,10 +268,80 @@ async function databaseChecks(add: Add, { config, env, opts, timeoutMs }: CheckC
     if (facts.admins === null) add('warn', 'No accounts yet: after the first start, log in once on the site, then run npm run admin -w server -- grant <your phone>');
     else if (facts.admins === 0) add('warn', 'No admin yet: log in once on the site, then run npm run admin -w server -- grant <your phone>');
     else add('ok', `${facts.admins} admin account${facts.admins === 1 ? '' : 's'}`);
+    if (opened.tls) encryptionChecks(add, opened.tls, facts.ssl);
+    if (facts.topups?.test) add('fail', testMoneyProblem(facts.topups.test));
+    else if (facts.topups?.unknown && !facts.topups.live) {
+      add(
+        'warn',
+        `This database holds ${facts.topups.unknown} Razorpay top-up${facts.topups.unknown === 1 ? '' : 's'} from before the key mode was recorded, ` +
+          "and none made with live keys yet. If they were the dry run on TEST keys, going live on this database turns that test money into real " +
+          'wallet balances: point DATABASE_URL at a fresh, empty database (docs/GO-LIVE.md step 6).',
+      );
+    }
   } catch (err) {
-    add('fail', `Can't use the database: ${reason(err instanceof Timeout ? err : explainDbError(err))}`);
+    add('fail', `Can't use the database: ${reason(err instanceof Timeout ? err : explainDbError(err, { databaseUrl: config.databaseUrl }))}`);
   } finally {
     await db?.close().catch(() => undefined);
+  }
+}
+
+const GET_THE_CA = "Save your provider's CA certificate as deploy/db-ca.pem and end DATABASE_URL with ?sslmode=verify-full&sslrootcert=/app/deploy/db-ca.pem";
+
+/**
+ * Is the database connection encrypted and verified? From DATABASE_URL's sslmode / sslrootcert (what this server's own
+ * link does: with TLS asked for, the connection is encrypted or fails), checked against pg_stat_ssl (what the database
+ * sees; behind a pooler that is the pooler's own link to it, so it is only a cross-check).
+ */
+function encryptionChecks(add: Add, tls: DbTls, serverSsl: boolean | null) {
+  if (!tls.encrypted) {
+    if (tls.local) {
+      add('info', `Not encrypted, which is fine here: the database is on this machine (${tls.host})`);
+      return;
+    }
+    add(
+      'fail',
+      `NOT encrypted: login codes, phone numbers and addresses cross the network to ${tls.host} in plain text. ${GET_THE_CA} ` +
+        '(encrypted and verified), or at least with ?sslmode=require (encrypted). See docs/GO-LIVE.md step 2',
+    );
+    if (serverSsl === true) {
+      add('info', "The database itself sees an encrypted session, so a pooler or proxy sits in between: only its own link to the database is encrypted, not this server's link to it");
+    }
+    return;
+  }
+  const mode = tls.sslmode ?? 'none';
+  if (tls.verify === 'none') {
+    add('warn', `Encrypted, but the database's certificate isn't checked (sslmode=${mode}), so a machine in between could pose as the database. ${GET_THE_CA} (docs/GO-LIVE.md step 2)`);
+  } else {
+    const roots =
+      tls.roots?.kind === 'file'
+        ? `the CA file ${tls.roots.path} (${tls.roots.certificates} certificate${tls.roots.certificates === 1 ? '' : 's'})`
+        : tls.roots?.kind === 'system'
+          ? "the system's trusted roots (sslrootcert=system)"
+          : "Node's built-in trusted roots";
+    const how =
+      tls.sslmode === 'verify-full' || tls.sslmode === 'verify-ca'
+        ? `sslmode=${tls.sslmode}`
+        : tls.sslmode
+          ? `sslmode=${tls.sslmode} with sslrootcert, which works like verify-ca`
+          : tls.verify === 'full'
+            ? 'sslrootcert=system, which means verify-full'
+            : 'sslrootcert without sslmode, which works like verify-ca';
+    add(
+      'ok',
+      tls.verify === 'full'
+        ? `Encrypted and verified (${how}): the database's certificate chains to ${roots} and names ${tls.host}`
+        : `Encrypted and verified (${how}): the database's certificate chains to ${roots}; its host name isn't checked`,
+    );
+    if (tls.roots?.kind === 'default') {
+      add(
+        'warn',
+        `pg_dump in deploy/backup.sh can't use this DATABASE_URL: with sslmode=${mode} and no sslrootcert it looks for ~/.postgresql/root.crt, so ` +
+          "the nightly backup fails. Add &sslrootcert=/app/deploy/db-ca.pem (your provider's CA file) or &sslrootcert=system (a certificate from a public CA)",
+      );
+    }
+  }
+  if (serverSsl === false) {
+    add('info', "The database itself sees this session unencrypted, so a pooler or proxy sits in between: this server's link to it is encrypted, its link to the database is your provider's");
   }
 }
 
@@ -245,7 +353,12 @@ async function smsChecks(add: Add, { config, opts, timeoutMs, fetchImpl }: Check
   }
   const sender = createSmsSender(config.sms, { transport: transportFromFetch(fetchImpl), timeoutMs })!;
   add('ok', `${describeSms(config.sms)} is configured`);
-  add('info', `The OTP template registered on the DLT portal must read: ${OTP_SMS_TEMPLATE}`);
+  // login-5: the DLT portal's copy has {#var#} where the code goes; MSG91's copy has ##OTP## there.
+  add(
+    'info',
+    `The OTP template registered on the DLT portal must read: ${DLT_SMS_TEMPLATE}` +
+      (sender.provider === 'msg91' ? " (MSG91's own copy of the template writes ##OTP## where the code goes)" : ''),
+  );
   if (opts.smsTo === undefined) {
     add('info', 'No test SMS sent: add --sms-to <your phone> to text one real code');
     return;

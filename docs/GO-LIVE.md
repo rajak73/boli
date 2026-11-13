@@ -11,7 +11,7 @@ as you go.
 | [3](#3-fill-in-one-file) | Fill in `deploy/production.env` | 20 min | deploy |
 | [4](#4-deploy) | Run `deploy/deploy.sh` on the server | 30 min | — |
 | [5](#5-verify-and-make-yourself-admin) | Verify, test SMS, make yourself admin | 15 min | — |
-| [6](#6-dry-run-then-real-money) | Dry run with Razorpay test keys, then switch to live keys | 1 day | launch |
+| [6](#6-dry-run-then-real-money) | Dry run on a throwaway database with Razorpay test keys, then live keys on the real one | 3 days (a 48-hour wait in the middle) | launch |
 | [7](#7-launch-day) | Founding sellers, first shows | — | — |
 
 Running it afterwards (updates, backups, rollback, troubleshooting) is [at the end](#running-it).
@@ -73,22 +73,25 @@ Do these in parallel. The right column is what you'll copy into `deploy/producti
 | Service | What to set up | Goes into |
 |---|---|---|
 | **Domain** | Any registrar, e.g. `boli.in`. You'll point it at the server in step 4. Use the bare domain; `www.boli.in` redirects to it. | `PUBLIC_URL=https://boli.in` |
-| **Server** | A Linux VM in India: Ubuntu 24.04, 2 vCPU, 4 GB RAM, 40 GB disk (e.g. AWS Lightsail in Mumbai, or DigitalOcean in Bangalore). Open ports 22, 80 and 443. | — |
-| **Database** | Managed **Postgres 16 in Mumbai** with daily backups and point-in-time restore on (e.g. AWS RDS or Lightsail database, or Supabase in the Mumbai region). Use the **direct** connection string (Supabase: port 5432, not 6543). | `DATABASE_URL` |
-| **SMS login (MSG91)** | Create an MSG91 account. On a **DLT portal** (Jio, Airtel, Vi…) register your company as the entity, a sender header (e.g. `BOLIIN`) and this OTP template: <br>`{#var#} is your Boli login code. It expires in 5 minutes. Do not share it with anyone.` <br>Once DLT approves it (often 1–2 weeks), add the same template in MSG91's OTP section, written as `##OTP## is your Boli login code. It expires in 5 minutes. Do not share it with anyone.`, with its DLT template ID. | `MSG91_AUTH_KEY`, `MSG91_OTP_TEMPLATE_ID` (or 2Factor.in: `SMS_PROVIDER=twofactor`, `TWOFACTOR_API_KEY`) |
-| **Razorpay** | Sign up and start with **test keys**. Add a webhook to `https://<your domain>/api/webhooks/razorpay` with the events listed in `production.env`, and copy its secret. Submit KYC once the site is live (step 4). Reviewers check the policy pages. | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` |
+| **Server** | A Linux VM in India: Ubuntu 24.04, 2 vCPU, 4 GB RAM, 40 GB disk (e.g. AWS Lightsail in Mumbai, or DigitalOcean in Bangalore). Open ports 22, 80 and 443, and attach a **static IP** (Lightsail: Networking → Create static IP; DigitalOcean: Reserved IP), or the address can change on a restart and DNS breaks. With a Lightsail server, a Lightsail database in the same region is the simplest pairing. | — |
+| **Database** | Managed **Postgres 16 in Mumbai** with daily backups and point-in-time restore on (e.g. AWS Lightsail or RDS database, or Supabase in the Mumbai region). Allow your server's IP in the database's firewall. End the connection string with `?sslmode=require` (encrypted). Better: save the provider's CA certificate as `deploy/db-ca.pem` on the server before deploying (AWS: `global-bundle.pem`; DigitalOcean: "Download CA certificate") and end it with `?sslmode=verify-full&sslrootcert=/app/deploy/db-ca.pem` instead (encrypted and verified). The file goes into the image, so after adding or replacing it, run `deploy/deploy.sh` again. **Supabase:** copy the **Session pooler** string (`…pooler.supabase.com`, port 5432). The "Direct connection" host is IPv6-only and Docker can't reach it; never use port 6543. | `DATABASE_URL` |
+| **SMS login (MSG91)** | Create an MSG91 account. On a **DLT portal** (Jio, Airtel, Vi…) register your company as the entity, a sender header (e.g. `BOLIIN`) and this OTP template: <br>`{#var#} is your Boli login code. It expires in 5 minutes. Do not share it with anyone.` <br>Once DLT approves it (often 1–2 weeks), add the same template in MSG91's OTP section, written as `##OTP## is your Boli login code. It expires in 5 minutes. Do not share it with anyone.`; MSG91 asks for the DLT template ID there. Then copy **MSG91's own template ID** from its template list (not the 19-digit DLT number) into `MSG91_OTP_TEMPLATE_ID`. | `MSG91_AUTH_KEY`, `MSG91_OTP_TEMPLATE_ID` (or 2Factor.in: `SMS_PROVIDER=twofactor`, `TWOFACTOR_API_KEY`) |
+| **Razorpay** | Sign up and start with **test keys**. Add a webhook to `https://<your domain>/api/webhooks/razorpay` with the events listed in `production.env`, and copy its secret. Submit KYC during the dry run (step 6), while the site runs on test keys. Reviewers check the policy pages. | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` |
 | **LiveKit Cloud** (video) | Create a project; copy its URL and an API key/secret. Without it, shows run with bidding and chat but no video. | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` |
 | **Photo storage** (recommended) | An S3 bucket in `ap-south-1` (or Cloudflare R2) and an access key that can only use that bucket. Skip it for a pilot: photos then stay on the server's disk volume. | `S3_*` |
 | **Uptime monitor** (optional) | e.g. UptimeRobot or Better Stack, checking `https://<your domain>/api/ready` every minute. | — |
 
 ## 3. Fill in one file
 
-On your laptop (Node 20+) or on the server, from the repo folder:
+On your laptop (Node 20+), from the repo folder:
 
 ```bash
 cp deploy/production.env.example deploy/production.env
 node scripts/generate-secrets.mjs --fill deploy/production.env
 ```
+
+(No Node at hand? On the server after step 4's Docker install, run the second line as
+`docker run --rm -v "$PWD:/w" -w /w node:22-bookworm-slim node scripts/generate-secrets.mjs --fill deploy/production.env`.)
 
 That fills in the four secrets: the login-token secret, the bank-details encryption key and the two
 web-push keys. Then open `deploy/production.env` and paste in the values from step 2; every line has a
@@ -116,7 +119,9 @@ cd boli
 ```
 
 **DNS:** at your registrar, add an `A` record for `boli.in` (and `www`) pointing to the server's IP. Wait
-until `ping boli.in` shows that IP.
+until `ping boli.in` shows that IP. Add **only A records**, and delete any `AAAA` (IPv6) record the registrar
+created: Docker would forward every IPv6 visitor from one internal address, so they'd share login limits and
+look like one person to the shill checks. The smoke test warns if one exists.
 
 **Then deploy:**
 
@@ -143,14 +148,24 @@ domain. It ends with **`Done: https://boli.in is up`**. If something is off, it 
    ```bash
    docker compose -f deploy/docker-compose.yml exec app npm run admin -- grant 98XXXXXXXX
    ```
-   Reload the site: the Admin tab appears. `npm run admin -- list` shows the admins, and `revoke` removes
-   one. The last admin can't be removed.
+   Reload the site and open **Me → Admin console**. The same command with `list` shows the admins, and with
+   `revoke <phone>` removes one. The last admin can't be removed (nor delete their own account).
 4. **Re-check the live site any time** from your laptop: `node scripts/smoke.mjs https://boli.in`
    (✓ passed, ✗ fix this, ⚠ worth a look).
 
 ## 6. Dry run, then real money
 
-With the Razorpay **test** keys:
+Do the dry run on a **throwaway database**, never on the one you launch with: Razorpay test payments
+become wallet balances, orders and seller earnings that would otherwise stay in your books (and be
+spendable) after launch. Create a second database on the same Postgres instance once, from the server:
+
+```bash
+docker run --rm postgres:16 psql 'postgres://USER:PASSWORD@HOST:5432/postgres?sslmode=require' -c 'CREATE DATABASE boli_dryrun'
+```
+
+(Supabase: create a second, free project for the dry run instead.) In `production.env`, change the database
+name at the end of `DATABASE_URL` to `boli_dryrun` (keep the `?sslmode=…` part), run `deploy/deploy.sh`,
+log in and make yourself admin (step 5). Then, with the Razorpay **test** keys:
 
 - [ ] Apply as a seller from a second account (Seller → Apply), then approve it (Admin → Sellers).
 - [ ] Schedule a show and go live from the Studio on one phone. From another phone:
@@ -160,12 +175,24 @@ With the Razorpay **test** keys:
   - [ ] save an item;
   - [ ] turn on notifications.
 - [ ] As the seller, pack and ship with any tracking number. As the buyer, confirm delivery.
-- [ ] Check:
+- [ ] Check right away:
   - [ ] the buyer's receipt (Orders → Receipt);
-  - [ ] the seller's monthly statement (do the money splits match by hand?);
+  - [ ] the money split on the seller's order (Seller → Orders, fee breakdown): does it match by hand?
   - [ ] the Admin overview.
-- [ ] Submit Razorpay KYC. Then put the **live** keys and live webhook secret into `production.env` and run
-      `deploy/deploy.sh` again.
+- [ ] About 48 hours after delivery (the buyer's window to report a problem) the order is released to the
+      seller. Then check the seller's monthly statement (Seller → Statements) and record a test payout
+      (Admin → Payouts).
+- [ ] Submit Razorpay KYC (the reviewers look at the live site and its policy pages).
+
+**Going live** (after KYC is approved):
+
+1. In `production.env`, point `DATABASE_URL` back at your real database (still clean: only your own account
+   from step 5), and put in the **live** Razorpay keys and the live webhook secret (set the webhook up again
+   in Razorpay's live mode).
+2. Run `deploy/deploy.sh`. Its settings check refuses live keys on a database that holds test top-ups, so
+   the dry run can't leak into launch by accident.
+3. You're still admin there from step 5. The dry run's accounts (including any visitor who signed up while
+   the site ran on test keys), money and orders stay behind in `boli_dryrun`; delete it whenever you like.
 
 ## 7. Launch day
 
@@ -181,11 +208,11 @@ With the Razorpay **test** keys:
 
 | Task | How (on the server, in the `boli` folder) |
 |---|---|
-| **Ship an update** | `git pull && deploy/deploy.sh`. It refuses while a show is live, because a restart pauses the current lot and releases its bids. Wait for the show to end, or add `--force`. |
-| **Roll back** | `deploy/backup.sh`, then `git checkout <last good commit> && deploy/deploy.sh`. Migrations so far only add tables and columns, so going back one release works. |
-| **Backups** | Your database provider's automatic backups, plus `deploy/backup.sh` nightly (the cron line is at the top of the script). Copy `deploy/backups/` off the server too. |
+| **Ship an update** | `git checkout main && git pull && deploy/deploy.sh`. It refuses while a show is live (checked before the build and again right before the restart), because a restart pauses the current lot and releases its bids. Wait for the show to end, or add `--force`. |
+| **Roll back** | `deploy/backup.sh`, then `git checkout <last good commit> && deploy/deploy.sh`. Migrations so far only add tables and columns, so going back one release works. The next update starts with `git checkout main` (as above). |
+| **Backups** | Your database provider's automatic backups, plus `deploy/backup.sh` nightly: it dumps the database and, if photos are kept on the server (no S3), archives them too. Run it once by hand first, then add the cron line from the top of the script. Copy `deploy/backups/` off the server too. **Restore** into a new, empty database, never over the live one (the steps are at the top of `deploy/backup.sh`). |
 | **Logs** | `docker compose -f deploy/docker-compose.yml logs -f app` (errors are JSON lines). Admins also get an in-app alert when a background job fails. |
-| **Restart** | `docker compose -f deploy/docker-compose.yml restart app` |
+| **Restart** | `docker compose -f deploy/docker-compose.yml restart app` (same settings). After editing `production.env`, run `deploy/deploy.sh` instead: a restart keeps the old settings. |
 | **Status** | `docker compose -f deploy/docker-compose.yml ps` and `https://<domain>/api/ready` |
 
 **Run exactly one copy of the app per database.** Live auctions are owned by a single process. A second
@@ -197,6 +224,8 @@ always stops the old container before starting the new one.
 | Symptom | Fix |
 |---|---|
 | `deploy.sh` stops at "Checking the settings" | Each ✗ line names the setting and what's wrong with it. Fix `production.env` and run again. |
+| Database: "no encryption", "SSL required" or a certificate error (`SELF_SIGNED_CERT_IN_CHAIN`) | Add `?sslmode=require` to `DATABASE_URL`. For a certificate error with `verify-full`: is the provider's CA file saved as `deploy/db-ca.pem`, and the URL's `sslrootcert=/app/deploy/db-ca.pem`? (Step 2, Database.) |
+| Database: `ENOTFOUND` or `ENETUNREACH` with a `db.….supabase.co` host | That's Supabase's IPv6-only direct host: use the **Session pooler** string (step 2). Also check the database firewall allows the server's IP. |
 | The smoke test can't reach the site | DNS doesn't point at the server yet, or ports 80/443 are closed. Check `docker compose -f deploy/docker-compose.yml logs caddy`. |
 | The login page says the code was sent, but no SMS arrives | MSG91 accepts first and checks later, so the reason is in MSG91's delivery logs: usually the DLT template isn't approved or linked (its text must match exactly), the sender header isn't approved, or the balance is empty. Retest with `npm run preflight -- --sms-to <phone>` (step 5). |
 | Login says "We couldn't send the code" | `docker compose -f deploy/docker-compose.yml logs app \| grep "otp sms"` shows the provider's reason. Then check the SMS logs in the MSG91 dashboard: is the DLT template approved and linked, the template ID right, the balance topped up? `npm run preflight -- --sms-to <phone>` (step 5) retests it. |

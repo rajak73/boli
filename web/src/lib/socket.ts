@@ -243,8 +243,11 @@ export function subscribe<A extends any[] = any[]>(event: string, handler: (...a
 /** Re-handshakes with the token stored now (after login, logout, a 401 or a token change in another tab). */
 export function reconnectSocket() {
   if (!socket) return; // the first getSocket() will use the current token anyway
-  if (socketPenalty() && refusedTimer) {
-    // The server refuses this user / IP for now anyway: the penalty timer connects with the token stored then.
+  if (socketPenalty() && refusedTimer && tokenStore.get() === handshakeToken) {
+    // Same identity: the server refuses this user / IP for now anyway; the penalty timer connects when it ends.
+    // A NEW identity (a login or logout) re-handshakes at once below: the server keys guests by IP and signed-in
+    // users by user, so a guest's IP penalty doesn't apply to the user who just logged in (pre-launch audit
+    // round5-3). If it still applies, connect_error re-arms the penalty with the server's remaining seconds.
     handshakeToken = tokenStore.get();
     if (socket.connected) socket.disconnect();
     return;

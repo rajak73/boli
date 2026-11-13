@@ -78,6 +78,37 @@ function lotPrices(l: LotDraft) {
   };
 }
 
+const isJoiner = (c: string) => c === '‌' || c === '‍';
+const WHITESPACE = /\s/u;
+const COMBINING_MARK = /^\p{M}$/u;
+/** The character (a whole code point) that ends just before index `i` of `s`. */
+function charBefore(s: string, i: number): string {
+  const lo = s.charCodeAt(i - 1);
+  if (lo >= 0xdc00 && lo <= 0xdfff && i >= 2) {
+    const hi = s.charCodeAt(i - 2);
+    if (hi >= 0xd800 && hi <= 0xdbff) return s.slice(i - 2, i);
+  }
+  return s.slice(i - 1, i);
+}
+
+/**
+ * Trims a legal name in linear time (web/src/components/seller/LegalName.tsx has the same loop): leading whitespace and
+ * joiners go; at the end whitespace goes, and so does a joiner unless it follows a combining mark (a Malayalam chillu
+ * spelt virama + ZWJ). Runs of whitespace inside become one space.
+ */
+export function trimLegalName(raw: string): string {
+  let start = 0;
+  while (start < raw.length && (WHITESPACE.test(raw[start]) || isJoiner(raw[start]))) start++;
+  const s = raw.slice(start);
+  let end = s.length;
+  while (end > 0) {
+    const c = s[end - 1];
+    if (WHITESPACE.test(c) || (isJoiner(c) && !(end > 1 && COMBINING_MARK.test(charBefore(s, end - 1))))) end--;
+    else break;
+  }
+  return s.slice(0, end).replace(/\s+/g, ' ');
+}
+
 /**
  * The seller's legal name as on PAN / GST registration (a person or a business). Shown to buyers with the GSTIN and
  * the pickup city (E-Commerce Rules 2020), and printed on receipts and monthly statements.
@@ -87,15 +118,14 @@ function lotPrices(l: LotDraft) {
  * mark is dropped. A final consonant + virama + ZWJ is an old-style Malayalam chillu (Arjun and Menon end in one), so
  * that joiner is part of the spelling printed on receipts and statements. A name of joiners alone is then empty.
  * Every other invisible or direction-changing character stays refused. The web's client-side check mirrors this.
+ * Pre-launch audit: the raw text is capped BEFORE trimming, and the trim is a linear loop. The earlier end-anchored
+ * regex was quadratic on a long run of spaces (a 200 KB name blocked the event loop for minutes).
  */
+const LEGAL_NAME_RAW_MAX = 300;
 const legalName = z
   .string({ error: 'Enter your legal name (as on PAN or GST registration)' })
-  .transform((s) =>
-    s
-      .replace(/^[\s\u200C\u200D]+/u, '')
-      .replace(/(?:\s|(?<!\p{M})[\u200C\u200D])+$/u, '')
-      .replace(/\s+/g, ' '),
-  )
+  .max(LEGAL_NAME_RAW_MAX, 'Legal name: at most 120 characters')
+  .transform(trimLegalName)
   .pipe(
     z
       .string()

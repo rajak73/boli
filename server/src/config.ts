@@ -3,10 +3,12 @@
 // Safety model: dev conveniences (fixed OTP, demo seed, instant top-ups, a public JWT secret) are
 // switched on ONLY when NODE_ENV is explicitly 'development' or 'test'. Anything else, including an
 // unset NODE_ENV, is production, and production refuses to boot with unsafe or incomplete settings.
+import express from 'express';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { databaseHost, DatabaseUrlError, describeDbTls, pgConnection } from './db/tls.ts';
 import { describeSms, smsFromEnv, type SmsConfig } from './services/sms.ts';
 
 /** The server/ package root (works from src/ and from the compiled dist/). */
@@ -100,6 +102,18 @@ const CIN_RE = /^(?:[LU]\d{5}[A-Z]{2}\d{4}[A-Z]{3}\d{6}|[A-Z]{3}-\d{4})$/;
 /** A phone number as people write it: +91 80 1234 5678, 1800-123-4567, 080-12345678. */
 const PHONE_RE = /^\+?[\d][\d ()-]{6,18}\d$/;
 
+/** An absolute http(s) URL with a host, the way new URL() and the CSP header need it (runtime-5). */
+function isAbsoluteHttpUrl(v: string): boolean {
+  if (!/^https?:\/\/[^/\s?#]+(?:[/?#]\S*)?$/i.test(v)) return false;
+  try {
+    return Boolean(new URL(v).hostname);
+  } catch {
+    return false;
+  }
+}
+
+const quoted = (v: string, n = 80) => JSON.stringify(v.length > n ? `${v.slice(0, n - 1)}…` : v);
+
 /** Length in bytes of URL-safe base64 text, or -1 when it isn't URL-safe base64. */
 function base64UrlBytes(v: string): number {
   if (!/^[A-Za-z0-9_-]+={0,2}$/.test(v)) return -1;
@@ -144,6 +158,11 @@ export interface AppConfig {
   webPush?: WebPushConfig;
   /** SMS gateway for login codes (SMS_PROVIDER, services/sms.ts). Required in production; dev mode never texts. */
   sms?: SmsConfig;
+  /**
+   * Admins are alerted (at most once an hour) when more login texts than this went out in the last hour: someone may
+   * be draining the SMS balance. Logins are never refused for it. 0 turns the alert off (OTP_SMS_ALERT_PER_HOUR).
+   */
+  otpSmsAlertPerHour: number;
   fees: {
     defaultCommissionBps: number; // 800 = 8%
     gstOnCommissionBps: number; // 1800 = 18%
@@ -408,6 +427,7 @@ export function inspectConfig(overrides: Partial<AppConfig> = {}, env: Env = pro
     },
     webPush,
     sms: smsEnv.sms,
+    otpSmsAlertPerHour: num('OTP_SMS_ALERT_PER_HOUR', 500),
     fees: {
       defaultCommissionBps: num('COMMISSION_BPS', 800),
       gstOnCommissionBps: num('GST_ON_COMMISSION_BPS', 1800),
@@ -458,6 +478,34 @@ export function inspectConfig(overrides: Partial<AppConfig> = {}, env: Env = pro
     problems.push('PUBLIC_URL must be an absolute origin such as https://boli.in (no path)');
   }
   if (!Number.isInteger(config.pgPoolMax) || config.pgPoolMax < 1) problems.push('PG_POOL_MAX must be a positive integer');
+  if (!Number.isSafeInteger(config.otpSmsAlertPerHour) || config.otpSmsAlertPerHour < 0) {
+    problems.push('OTP_SMS_ALERT_PER_HOUR must be a whole number of texts per hour (0 turns the alert off)');
+  }
+  // DATABASE_URL's sslmode / sslrootcert, read the way the server will use them (db/tls.ts): an unknown sslmode, a
+  // node-postgres-only setting or a CA file that can't be read stops the boot here, with the reason.
+  if (config.databaseUrl) {
+    try {
+      pgConnection(config.databaseUrl);
+    } catch (err) {
+      problems.push(err instanceof DatabaseUrlError ? err.message : `DATABASE_URL can't be used: ${(err as Error).message}`);
+    }
+  }
+  // Both are used while the app is built (the CSP header names the image origin; Express compiles 'trust proxy'), so a
+  // bad value would pass this check and then crash-loop the server at boot (runtime-5).
+  if (config.s3?.publicUrl && !isAbsoluteHttpUrl(config.s3.publicUrl)) {
+    problems.push(`S3_PUBLIC_URL must be an absolute URL starting with https:// (e.g. https://photos.boli.in), not ${quoted(config.s3.publicUrl)}`);
+  }
+  if (config.s3 && !isAbsoluteHttpUrl(config.s3.endpoint)) {
+    problems.push(`S3_ENDPOINT must be an absolute URL such as https://<account>.r2.cloudflarestorage.com, not ${quoted(config.s3.endpoint)}`);
+  }
+  try {
+    express().set('trust proxy', config.trustProxy);
+  } catch (err) {
+    problems.push(
+      `TRUST_PROXY ${quoted(String(config.trustProxy))} is not valid (${(err as Error).message}): use a hop count such as 1, true or false, ` +
+        'or proxy addresses and ranges (comma-separated, e.g. 10.0.0.0/8) and the names loopback, linklocal, uniquelocal',
+    );
+  }
   const { defaultBidLimitPaise, trustedBidLimitPaise } = config.rules;
   if (!Number.isSafeInteger(defaultBidLimitPaise) || defaultBidLimitPaise < 0) {
     problems.push('DEFAULT_BID_LIMIT_PAISE must be a whole number of paise (e.g. 2500000 for ₹25,000)');
@@ -488,7 +536,18 @@ export function inspectConfig(overrides: Partial<AppConfig> = {}, env: Env = pro
     // published rules (GET /api/platform) promise.
     if (!config.rateLimit) problems.push('RATE_LIMIT=0 turns off every rate limit (login codes, uploads, exports): it is for tests only, remove it in production');
     if (!config.databaseUrl && env.ALLOW_PGLITE !== '1') {
-      problems.push('DATABASE_URL is required in production (set ALLOW_PGLITE=1 only for a single-VM pilot with a persistent disk)');
+      problems.push('DATABASE_URL is required in production: a managed Postgres 16 database (docs/GO-LIVE.md step 2)');
+    } else if (!config.databaseUrl) {
+      // The embedded database's default folder (./data/pglite, inside the app) is wiped whenever the app is reinstalled or
+      // its container recreated, e.g. by every deploy (deploy-2, login-4): never pick it by accident.
+      const dir = overrides.pgliteDir ?? str('PGLITE_DIR');
+      if (!dir || !isAbsolute(dir)) {
+        problems.push(
+          'ALLOW_PGLITE=1 needs PGLITE_DIR set to an absolute path on a persistent disk (e.g. /var/lib/boli/pglite): the default, ' +
+            './data/pglite inside the app folder, is lost whenever the app is reinstalled or its container is recreated. ' +
+            'The real launch uses DATABASE_URL (managed Postgres, docs/GO-LIVE.md step 2)',
+        );
+      }
     }
     if (!config.s3 && !str('UPLOADS_DIR') && overrides.uploadsDir === undefined) {
       problems.push('Configure image storage: S3_BUCKET/S3_REGION/S3_ACCESS_KEY/S3_SECRET_KEY (recommended), or UPLOADS_DIR on a persistent volume');
@@ -519,7 +578,7 @@ export function describeConfig(c: AppConfig): string[] {
   };
   return [
     `Mode     : ${c.devMode ? `DEVELOPMENT (NODE_ENV=${c.mode})` : `production${c.mode ? ` (NODE_ENV=${c.mode})` : ' (NODE_ENV unset)'}`}`,
-    `Database : ${c.databaseUrl ? `Postgres ${host(c.databaseUrl) ?? ''}` : `PGlite at ${c.pgliteDir}`}`,
+    `Database : ${c.databaseUrl ? `Postgres ${databaseHost(c.databaseUrl) ?? 'invalid URL'} (${describeDbTls(c.databaseUrl)})` : `PGlite at ${c.pgliteDir}`}`,
     `Storage  : ${c.s3 ? `S3 bucket ${c.s3.bucket} (${host(c.s3.endpoint)})` : `local disk ${c.uploadsDir}`}`,
     `Video    : ${c.livekit.url && c.livekit.apiKey && c.livekit.apiSecret ? `LiveKit ${host(c.livekit.url)}` : 'not configured'}`,
     `Payments : ${c.razorpay.keyId && c.razorpay.keySecret ? 'Razorpay' : c.devTopups ? 'dev wallet (instant top-ups)' : 'not configured (top-ups disabled)'}`,

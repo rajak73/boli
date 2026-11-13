@@ -13,6 +13,12 @@ export interface Ctx {
   clock: () => number;
   viewerCount: (showId: string) => number;
   /**
+   * Anyone is connected to the show's room, the host's Studio included (viewerCount leaves the host out). The stale
+   * live-show job uses it to give a host talking to a quiet room the longer idle limit (firstlaunch-3). Optional: unit-test
+   * contexts without a realtime layer leave it out, and then only viewers count.
+   */
+  roomOccupied?: (showId: string) => boolean;
+  /**
    * Web push (optional: absent in unit-test contexts, disabled without VAPID keys). Use sendPush(ctx, ...)
    * from services/push.ts rather than calling it directly.
    */

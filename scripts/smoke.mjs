@@ -203,6 +203,19 @@ await check('Live video (LiveKit) configured', async () => {
 });
 
 if (isHttps) {
+  await check('DNS: A record only (no IPv6 AAAA record)', async () => {
+    const host = new URL(base).hostname;
+    const { resolve6 } = await import('node:dns/promises');
+    const aaaa = await resolve6(host).catch(() => []);
+    if (aaaa.length) {
+      return {
+        warn:
+          `${host} has an AAAA (IPv6) record (${aaaa[0]}): delete it at your registrar. Docker forwards IPv6 visitors from one ` +
+          'internal address, so they would share login limits and look like one person to the shill checks',
+      };
+    }
+  });
+
   await check('http:// redirects to https://', async () => {
     const res = await fetch(base.replace(/^https:/, 'http:') + '/', { redirect: 'manual', signal: AbortSignal.timeout(15_000) });
     const to = res.headers.get('location') ?? '';

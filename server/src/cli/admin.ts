@@ -11,7 +11,7 @@
 import { existsSync } from 'node:fs';
 import { hostname, userInfo } from 'node:os';
 import { join } from 'node:path';
-import { ConfigError, loadConfig, loadDotEnv } from '../config.ts';
+import { ConfigError, loadConfig, loadDotEnv, type AppConfig } from '../config.ts';
 import { createDb, explainDbError, type Db } from '../db/index.ts';
 import { pgCode, uid } from '../lib/util.ts';
 import { phoneSchema } from '../routes/auth.ts';
@@ -139,7 +139,8 @@ async function grant(db: Db, phone: string, io: CliIo): Promise<number> {
       io.err(`${who(out.u, phone)} is banned. Unban the account first (Admin → Users), then run this again.`);
       return 1;
     case 'granted':
-      io.out(`✓ ${who(out.u, phone)} is now an admin. The Admin tab appears after they reload the site.`);
+      // There is no Admin tab: admins get an "Admin console" row on the Me page (firstlaunch-7).
+      io.out(`✓ ${who(out.u, phone)} is now an admin. Reload the site and open Me → Admin console.`);
       return 0;
   }
 }
@@ -195,9 +196,10 @@ async function main(args: string[]): Promise<number> {
   if ('help' in parsed || 'error' in parsed) return usage(parsed, io);
   loadDotEnv();
   let db: Db | undefined;
+  let config: AppConfig | undefined;
   try {
     // The CLI doesn't serve the web app: skip the web build check, as `npm run migrate` does.
-    const config = loadConfig({ webDistDir: undefined });
+    config = loadConfig({ webDistDir: undefined });
     const busy = config.databaseUrl ? null : pgliteInUse(config.pgliteDir);
     if (busy) {
       console.error(busy);
@@ -206,7 +208,7 @@ async function main(args: string[]): Promise<number> {
     db = await createDb({ databaseUrl: config.databaseUrl, pgliteDir: config.pgliteDir, poolMax: 2 });
     return await adminCli(db, args, io);
   } catch (err) {
-    console.error(err instanceof ConfigError ? err.message : explainDbError(err).message);
+    console.error(err instanceof ConfigError ? err.message : explainDbError(err, { databaseUrl: config?.databaseUrl }).message);
     return 1;
   } finally {
     await db?.close().catch(() => undefined);

@@ -331,7 +331,7 @@ describe('B5: Delete account explains suspension, and every ACCOUNT_BUSY reason 
   });
 
   it('every reason code the server sends has a link; "contact support" messages also link to Contact; unknown codes link to Contact', () => {
-    const codes = ['OPEN_ORDERS', 'ACTIVE_BIDS', 'WALLET_BALANCE', 'PENDING_WITHDRAWAL', 'OPEN_DISPUTES', 'SELLER_OPEN_ORDERS', 'SELLER_UNSETTLED', 'LIVE_SHOW'];
+    const codes = ['OPEN_ORDERS', 'ACTIVE_BIDS', 'WALLET_BALANCE', 'PENDING_WITHDRAWAL', 'OPEN_DISPUTES', 'SELLER_OPEN_ORDERS', 'SELLER_UNSETTLED', 'LIVE_SHOW', 'LAST_ADMIN'];
     expect(Object.keys(ACCOUNT_BUSY_FIX).sort()).toEqual([...codes].sort());
     for (const code of codes) expect(busyFixes({ code, message: 'x' }).length).toBeGreaterThan(0);
     expect(busyFixes({ code: 'SELLER_UNSETTLED', message: 'Your store owes ₹120 to Boli. Contact support to settle it first.' }).map((f) => f.to)).toEqual(['/contact', '/seller']);

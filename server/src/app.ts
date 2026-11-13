@@ -28,7 +28,7 @@ import { adminWithdrawalRoutes, withdrawalRoutes } from './routes/withdrawals.ts
 import { AuctionEngine, BidError } from './services/auction.ts';
 import { showRoom, userRoom, type Emitter } from './services/emitter.ts';
 import { startJobs } from './services/jobs.ts';
-import { razorpayEnabled } from './services/payments.ts';
+import { countPaidTestTopups, razorpayEnabled, razorpayKeyMode, testMoneyProblem } from './services/payments.ts';
 import { PushService, pushHook, type PushTransport } from './services/push.ts';
 import { postSystemMessage } from './services/shows.ts';
 import { createSmsSender, type SmsTransport } from './services/sms.ts';
@@ -126,7 +126,16 @@ export async function buildApp(overrides: Partial<AppConfig> = {}, opts: BuildAp
     });
   } catch (err) {
     if (!opts.db) await db.close().catch(() => undefined);
-    throw explainDbError(err);
+    throw explainDbError(err, { databaseUrl: config.databaseUrl });
+  }
+  // Live Razorpay keys on a database that still holds the dry run's test money (firstlaunch-1). deploy.sh's preflight
+  // blocks that deploy; past --skip-preflight the server still starts (no self-inflicted outage) but says so loudly.
+  if (razorpayKeyMode(config.razorpay.keyId) === 'live') {
+    const testTopups = await countPaidTestTopups(db).catch((err: unknown) => {
+      console.error('[boot] could not check for test-mode top-ups:', (err as Error).message);
+      return 0;
+    });
+    if (testTopups > 0) console.warn(`[boot] WARNING: RAZORPAY_KEY_ID is a LIVE key. ${testMoneyProblem(testTopups)}`);
   }
 
   const app = express();
@@ -182,6 +191,7 @@ export async function buildApp(overrides: Partial<AppConfig> = {}, opts: BuildAp
     push,
     // Distinct people (a user's tabs count once, the host not at all), not raw sockets.
     viewerCount: (showId: string) => realtime?.viewerCount(showId) ?? 0,
+    roomOccupied: (showId: string) => realtime?.roomOccupied(showId) ?? false,
     disconnectUser: (userId: string) => {
       io.in(userRoom(userId)).disconnectSockets(true);
     },
@@ -206,7 +216,8 @@ export async function buildApp(overrides: Partial<AppConfig> = {}, opts: BuildAp
   if (config.seedDemo) await seedDemo(db);
 
   const storage = createStorage(config);
-  const limiter = new RateLimiter();
+  // On the app's clock (Date.now; tests move it to cross rate-limit windows).
+  const limiter = new RateLimiter(() => ctx.clock());
   limiter.startSweeping();
   let draining = false;
 

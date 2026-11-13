@@ -11,12 +11,18 @@ export interface LimitRule {
   windowMs: number;
 }
 
+/** One recorded hit (what record() returns, so unrecord() can take exactly that one back). */
+export interface LimitHit {
+  t: number;
+  n: number;
+}
+
 /**
  * Sliding-window counters. `check` never records, so callers can evaluate several limits and
  * record only when all of them pass (a request rejected by one limit must not burn another's quota).
  */
 export class RateLimiter {
-  private hits = new Map<string, { t: number; n: number }[]>();
+  private hits = new Map<string, LimitHit[]>();
   private sweeper?: ReturnType<typeof setInterval>;
 
   constructor(
@@ -48,14 +54,30 @@ export class RateLimiter {
     return rule.windowMs; // amount alone exceeds the limit
   }
 
-  record(rule: LimitRule, key: string, amount = 1) {
+  record(rule: LimitRule, key: string, amount = 1): LimitHit {
     const k = `${rule.name}:${key}`;
+    const hit: LimitHit = { t: this.clock(), n: amount };
     const list = this.hits.get(k);
-    if (list) list.push({ t: this.clock(), n: amount });
+    if (list) list.push(hit);
     else {
       if (this.hits.size >= this.maxKeys) this.evict();
-      this.hits.set(k, [{ t: this.clock(), n: amount }]);
+      this.hits.set(k, [hit]);
     }
+    return hit;
+  }
+
+  /**
+   * Takes back a hit that record() returned, because what it counted didn't happen after all (e.g. an SMS the
+   * provider refused). Returns false when the hit is gone already (expired, swept or evicted).
+   */
+  unrecord(rule: LimitRule, key: string, hit: LimitHit): boolean {
+    const k = `${rule.name}:${key}`;
+    const list = this.hits.get(k);
+    const i = list ? list.lastIndexOf(hit) : -1;
+    if (i < 0) return false;
+    list!.splice(i, 1);
+    if (!list!.length) this.hits.delete(k);
+    return true;
   }
 
   /** check + record in one step. Returns the wait in ms (0 = allowed and recorded). */

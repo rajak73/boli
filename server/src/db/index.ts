@@ -7,6 +7,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import { databaseHost, DatabaseUrlError, pgConnection, type DbTls } from './tls.ts';
+
+export { DatabaseUrlError, type DbTls } from './tls.ts';
 
 export interface Queryable {
   query<T = any>(text: string, params?: unknown[]): Promise<{ rows: T[] }>;
@@ -19,6 +22,8 @@ export interface TxQueryable extends Queryable {
 
 export interface Db extends Queryable {
   kind: 'pglite' | 'postgres';
+  /** Postgres only: how the connection is secured, from DATABASE_URL's sslmode / sslrootcert (db/tls.ts). */
+  tls?: DbTls;
   tx<T>(fn: (q: TxQueryable) => Promise<T>): Promise<T>;
   exec(sql: string): Promise<void>;
   /**
@@ -59,20 +64,99 @@ function once<T>(fn: () => Promise<T>): () => Promise<T> {
   return () => (p ??= fn());
 }
 
+/** Node's TLS errors for a server certificate that can't be verified. */
+const CERT_ERRORS = new Set([
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'CERT_UNTRUSTED',
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID',
+  'CERT_SIGNATURE_FAILURE',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+]);
+/** A host that resolves to nothing usable or can't be routed to (an IPv6-only host from an IPv4-only network). */
+const UNREACHABLE = new Set(['ENOTFOUND', 'ENETUNREACH', 'EADDRNOTAVAIL', 'EHOSTUNREACH']);
+const SUPABASE_DIRECT_HOST = /^db\.[a-z0-9-]+\.supabase\.co\.?$/i;
+const VERIFY_FULL = '?sslmode=verify-full&sslrootcert=/app/deploy/db-ca.pem';
+
+/** Every error code on the error, its cause, and an AggregateError's errors (a connection refused on every address). */
+function errorCodes(err: unknown): string[] {
+  const out: string[] = [];
+  const add = (x: unknown) => {
+    const code = (x as { code?: unknown } | null)?.code;
+    if (typeof code === 'string') out.push(code);
+  };
+  add(err);
+  add((err as { cause?: unknown } | null)?.cause);
+  const errors = (err as { errors?: unknown } | null)?.errors;
+  if (Array.isArray(errors)) errors.forEach(add);
+  return out;
+}
+
 /**
- * Turns well-known connection failures into an actionable message. The common one: DATABASE_URL points at
- * a transaction-mode pooler (PgBouncer, Supabase port 6543, Neon "-pooler" hosts), which rejects the
- * session settings this pool sends at startup and cannot hold the engine's session advisory lock anyway.
+ * Turns well-known connection failures into an actionable message (the server's boot error, preflight, the CLIs).
+ * `databaseUrl` (for its host) lets an unreachable Supabase direct host be recognised even when the error only names
+ * an IPv6 address.
+ * - A transaction-mode pooler (PgBouncer, Supabase port 6543, Neon "-pooler" hosts): it rejects the session settings
+ *   this pool sends at startup and can't hold the engine's session advisory lock anyway.
+ * - TLS: a database that requires it, a certificate that can't be verified, a database that has no TLS at all.
+ * - Supabase's direct host (IPv6-only) from the app's IPv4-only Docker network.
  */
-export function explainDbError(err: unknown): Error {
+export function explainDbError(err: unknown, context: { databaseUrl?: string } = {}): Error {
   const e = asError(err);
+  if (e instanceof DatabaseUrlError) return e;
+  const hint = (text: string, message = e.message) => new Error(`${message}. ${text}`, { cause: err });
+  const codes = errorCodes(err);
   if (/unsupported startup parameter|prepared statement .* does not exist|transaction pool/i.test(e.message)) {
-    return new Error(
-      `${e.message}. DATABASE_URL must be a direct (session-mode) Postgres connection, not a transaction-mode pooler: ` +
+    return hint(
+      'DATABASE_URL must be a direct (session-mode) Postgres connection, not a transaction-mode pooler: ' +
         'the server sets per-session timeouts and holds a session advisory lock (one engine per database). ' +
-        'Supabase: use the direct connection or the session pooler (port 5432). Neon: use the host without "-pooler".',
-      { cause: err },
+        'Supabase: use the Session pooler string (port 5432). Neon: use the host without "-pooler".',
     );
+  }
+  if (/no pg_hba\.conf entry.*(?:no encryption|SSL off)|SSL (?:connection )?(?:is )?required|requires? (?:an )?SSL\b|connection is insecure/i.test(e.message)) {
+    return hint(
+      'The database only accepts encrypted connections: end DATABASE_URL with ?sslmode=require (encrypted), or better with ' +
+        `${VERIFY_FULL} and your provider's CA certificate saved as deploy/db-ca.pem (encrypted and verified; docs/GO-LIVE.md step 2)`,
+    );
+  }
+  if (/no pg_hba\.conf entry/i.test(e.message)) {
+    return hint(
+      "The database doesn't accept connections from this server: allow the server's IP address in your provider's firewall " +
+        '(security group, trusted sources), and check the user and database names in DATABASE_URL',
+    );
+  }
+  if (/server does not support SSL connections/i.test(e.message)) {
+    return hint(
+      "This database doesn't offer TLS at all. Remove sslmode from DATABASE_URL only if the database runs on this machine or on " +
+        'a private network; over the internet, use a database with TLS (every managed provider has it)',
+    );
+  }
+  const cert = codes.find((c) => CERT_ERRORS.has(c));
+  if (cert) {
+    const why =
+      cert === 'ERR_TLS_CERT_ALTNAME_INVALID'
+        ? 'The certificate is for another host name: use the host name your provider shows (not an IP address). Otherwise: '
+        : cert === 'CERT_HAS_EXPIRED' || cert === 'CERT_NOT_YET_VALID'
+          ? "The certificate isn't valid now (or the CA file is out of date): download your provider's current CA certificate. Otherwise: "
+          : "The database's certificate couldn't be verified: ";
+    return hint(
+      `${why}save your provider's CA certificate as deploy/db-ca.pem and end DATABASE_URL with ${VERIFY_FULL} ` +
+        '(docs/GO-LIVE.md step 2 says where to get it), or use ?sslmode=require for an encrypted connection without the certificate check',
+      e.message.includes(cert) ? e.message : `${e.message} (${cert})`,
+    );
+  }
+  if (codes.some((c) => UNREACHABLE.has(c))) {
+    const host = (context.databaseUrl ? databaseHost(context.databaseUrl) : null) ?? (err as { hostname?: unknown }).hostname;
+    if ((typeof host === 'string' && SUPABASE_DIRECT_HOST.test(host)) || /\bdb\.[a-z0-9-]+\.supabase\.co\b/i.test(e.message)) {
+      return hint(
+        "db.<ref>.supabase.co is Supabase's direct connection, which is IPv6-only, and the app's Docker network is IPv4: use the " +
+          "Session pooler string from Supabase's Connect dialog instead (host …pooler.supabase.com, port 5432; docs/GO-LIVE.md step 2)",
+      );
+    }
   }
   return e;
 }
@@ -82,12 +166,16 @@ export async function createDb(opts: CreateDbOptions): Promise<Db> {
   return createPgliteDb(opts.pgliteDir);
 }
 
-function createPgDb(connectionString: string, opts: CreateDbOptions): Db {
+function createPgDb(databaseUrl: string, opts: CreateDbOptions): Db {
   if (opts.schema && !SCHEMA_RE.test(opts.schema)) throw new Error(`Invalid schema name ${opts.schema}`);
+  // sslmode / sslrootcert with libpq's meaning, as an explicit ssl option (db/tls.ts); throws DatabaseUrlError.
+  const conn = pgConnection(databaseUrl);
   pg.types.setTypeParser(INT8, toNumber);
   pg.types.setTypeParser(NUMERIC, toNumber);
   const pool = new pg.Pool({
-    connectionString,
+    connectionString: conn.connectionString,
+    ssl: conn.ssl,
+    ...(conn.sslnegotiation ? { sslnegotiation: conn.sslnegotiation } : {}),
     max: opts.poolMax ?? 10,
     // Never wait forever: a hung connection must not freeze a lot's bid queue (ENGINE-7 / PROD-9).
     connectionTimeoutMillis: 5_000,
@@ -108,6 +196,7 @@ function createPgDb(connectionString: string, opts: CreateDbOptions): Db {
 
   return {
     kind: 'postgres',
+    tls: conn.tls,
     query: (text, params) => pool.query(text, params as any[]) as any,
     async tx(fn) {
       const client = await pool.connect();
@@ -237,7 +326,8 @@ export async function createTestDb(): Promise<Db> {
   const url = process.env.TEST_DATABASE_URL;
   if (!url) return createDb({ pgliteDir: 'memory://' });
   const schema = `t_${randomBytes(6).toString('hex')}`;
-  const admin = new pg.Client({ connectionString: url });
+  const conn = pgConnection(url);
+  const admin = new pg.Client({ connectionString: conn.connectionString, ssl: conn.ssl });
   await admin.connect();
   try {
     await admin.query(`CREATE SCHEMA ${schema}`);

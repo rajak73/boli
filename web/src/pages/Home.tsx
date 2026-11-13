@@ -133,7 +133,7 @@ export function Home() {
             <section className="px-4">
               <Link to="/seller/apply" className="block rounded-2xl border border-brand/40 bg-brand-soft p-4">
                 <div className="font-bold">Sell your collection live 🎥</div>
-                <div className="mt-1 text-sm text-white/70">Founding sellers pay 0% commission for 90 days. Guaranteed payments, shipping labels included.</div>
+                <div className="mt-1 text-sm text-white/70">Founding sellers pay 0% commission during our launch period. Guaranteed payment, printable packing slips.</div>
               </Link>
             </section>
           )}

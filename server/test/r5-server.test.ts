@@ -9,6 +9,7 @@ import { loadConfig, TERMS_VERSION } from '../src/config.ts';
 import { createTestDb, listMigrations, migrate, MIGRATIONS_DIR, type Db } from '../src/db/index.ts';
 import { uid } from '../src/lib/util.ts';
 import { RATE_PENALTY_MS } from '../src/realtime/socket.ts';
+import { trimLegalName } from '../src/routes/seller.ts';
 import { deleteAccount, EXPORTS_PER_DAY } from '../src/services/account.ts';
 import { ADDRESS_PHONE_CHANGES_PER_DAY } from '../src/services/risk.ts';
 import { goLive } from '../src/services/shows.ts';
@@ -336,6 +337,31 @@ describe('B2: legal names typed with ZWJ / ZWNJ (Indian-language keyboards)', ()
     const plainId = (await a.db.query(`SELECT id FROM users WHERE phone = '9555500314'`)).rows[0].id as string;
     expect((await a.call('POST', '/api/seller/apply', plain, applyBody('9555500314', 'Ravi Kumar\u200D \u200C'))).status).toBe(200);
     expect(await legalNameOf(plainId)).toBe('Ravi Kumar');
+  });
+
+  it('pre-launch audit: a huge legal name is refused at once, and the linear trim matches the old regex', async () => {
+    // A long run of spaces followed by a letter made the old end-anchored regex quadratic (~3 min for 200 KB, all
+    // auctions frozen). The raw text is now capped before trimming.
+    const token = await a.login('9555500315');
+    const t0 = performance.now();
+    const r = await a.call('POST', '/api/seller/apply', token, applyBody('9555500315', `a${' '.repeat(190_000)}b`));
+    const ms = performance.now() - t0;
+    expect([r.status, r.body.code]).toEqual([400, 'VALIDATION']);
+    expect(r.body.error).toMatch(/at most 120 characters/);
+    expect(ms).toBeLessThan(2000);
+    // Just under the cap: trimmed in linear time, the spaces inside collapsed to one.
+    const t1 = performance.now();
+    expect(trimLegalName(`a${' '.repeat(298)}b`)).toBe('a b');
+    expect(trimLegalName(`${' '.repeat(100_000)}x${' '.repeat(100_000)}`)).toBe('x');
+    expect(performance.now() - t1).toBeLessThan(500);
+    // Same results as the round-5 regexes on the edge cases.
+    const old = (s: string) => s.replace(/^[\s\u200C\u200D]+/u, '').replace(/(?:\s|(?<!\p{M})[\u200C\u200D])+$/u, '').replace(/\s+/g, ' ');
+    const cases = [
+      '  Arjun   Mehta ', '\u200C Ravi \u200D', 'Ravi Kumar\u200D \u200C', '\u0D2E\u0D47\u0D28\u0D4B\u0D28\u0D4D\u200D',
+      '\u0D28\u0D4D\u200D\u200D', 'abc\u200D\u200D', 'abc \u200D', '\u200D\u200C', ' ', '', '\u0915\u094D\u200D',
+      `x\u{1D165}\u200D`, // an astral combining mark keeps the joiner after it, as the regex did
+    ];
+    for (const c of cases) expect(trimLegalName(c), JSON.stringify(c)).toBe(old(c));
   });
 });
 
