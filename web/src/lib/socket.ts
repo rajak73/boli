@@ -269,6 +269,7 @@ export function setSocketFactory(next: SocketFactory | null) {
   if (refusedTimer) clearTimeout(refusedTimer);
   refusedTimer = null;
   refusedAttempt = 0;
+  lastServerClose = 0;
   setPenalty(null);
   socket?.disconnect();
   socket = null;

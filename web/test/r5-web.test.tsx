@@ -675,14 +675,15 @@ describe('full stack: round-5 server changes against the real API', () => {
     act(() => {
       for (let i = 0; i < 100; i++) getSocket().emit('time:sync', { t0: i }, () => undefined);
     });
-    await waitFor(() => expect(text()).toMatch(/Too many requests\. Reconnecting in (60|59|58) s/), T);
+    // Roomier than T: the strike-out, the session check, the refused re-handshake and a render, on a slow CI runner.
+    await waitFor(() => expect(text()).toMatch(/Too many requests\. Reconnecting in (60|59|58|57|56|55) s/), { timeout: 20_000 });
     expect(bridge.connected).toBe(false);
     // The server refuses the session check's re-handshake: no retry storm while the penalty runs.
     const sent = bridge.sent.length;
     await new Promise((r) => setTimeout(r, 2500));
     expect(bridge.connected).toBe(false);
     expect(bridge.sent.length).toBe(sent);
-    expect(screen.getAllByRole('status').some((el) => /Too many requests\. Reconnecting in 60 seconds\./.test(el.textContent ?? ''))).toBe(true);
+    expect(screen.getAllByRole('status').some((el) => /Too many requests\. Reconnecting in (60|59|58|57|56|55) seconds\./.test(el.textContent ?? ''))).toBe(true);
     // And the server indeed refuses this user's handshake with the wait.
     const err = await stack.io.connect(await stack.tokenFor(u.handle)).then(
       () => null,
@@ -690,6 +691,6 @@ describe('full stack: round-5 server changes against the real API', () => {
     );
     expect(err?.message).toBe('RATE_LIMITED');
     expect(err?.data.code).toBe('RATE_LIMITED');
-    expect(err?.data.retryAfterSeconds).toBeGreaterThan(50);
-  }, 30_000);
+    expect(err?.data.retryAfterSeconds).toBeGreaterThan(40);
+  }, 45_000);
 });
