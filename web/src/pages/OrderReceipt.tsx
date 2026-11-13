@@ -3,11 +3,13 @@
 // the parcel. Shows the seller's full pickup address (Consumer Protection (E-Commerce) Rules 2020) but no
 // phone numbers.
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router';
+import { Link, useParams, useSearchParams } from 'react-router';
 import { addressLines, dateIst, DOC_PRINT_CSS, DocLabel, DocToolbar, inr, PlatformBlock, type DocAddress } from '../components/PrintDoc';
+import { isMaskedAddress, MASKED_ADDRESS_NOTE, placeLine } from '../components/seller/types';
 import { Empty, ErrorState, PageSpinner } from '../components/ui';
 import { ApiError, get } from '../lib/api';
 import { dateTimeIst } from '../lib/format';
+import { usePolicyRules } from './legal/rules';
 
 export interface ReceiptData {
   orderId: string;
@@ -16,7 +18,8 @@ export interface ReceiptData {
   status: string;
   platform: { companyLegalName: string; companyAddress: string; gstin: string | null };
   seller: { legalName: string; storeName: string; gstin: string | null; address: DocAddress | null };
-  buyer: { name: string; address: DocAddress | null };
+  /** For the seller of an old or refunded-before-shipping order the address is minimised (round 4): `masked: true`. */
+  buyer: { name: string; address: (DocAddress & { masked?: boolean }) | null };
   items: { title: string; pricePaise: number; kind: 'auction' | 'buy_now' | string }[];
   itemsTotalPaise: number;
   shippingPaise: number;
@@ -43,8 +46,20 @@ export function receiptStatus(r: Pick<ReceiptData, 'status' | 'refundedPaise' | 
 
 type Load = { kind: 'loading' } | { kind: 'missing' } | { kind: 'error'; error: unknown } | { kind: 'ok'; r: ReceiptData };
 
+/**
+ * Where a receipt was opened from (`?from=seller|admin`), so Back and "not found" lead somewhere that viewer can open:
+ * the order page exists only for the buyer.
+ */
+const ORIGINS = {
+  seller: { back: '/seller/orders', label: 'Back to orders & shipping' },
+  admin: { back: '/admin', label: 'Back to the admin console' },
+} as const;
+
 export function OrderReceipt() {
   const { id = '' } = useParams();
+  const [params] = useSearchParams();
+  const from = params.get('from');
+  const origin = from === 'seller' || from === 'admin' ? ORIGINS[from] : null;
   const [state, setState] = useState<Load>({ kind: 'loading' });
 
   const load = useCallback(async () => {
@@ -66,11 +81,16 @@ export function OrderReceipt() {
   return (
     <div className="boli-doc-page min-h-dvh">
       <style>{DOC_PRINT_CSS}</style>
-      <DocToolbar title="Order receipt" sub={r ? r.receiptNumber : `Order #${id.slice(0, 8)}`} backTo={`/orders/${id}`} canPrint={!!r} />
+      <DocToolbar title="Order receipt" sub={r ? r.receiptNumber : `Order #${id.slice(0, 8)}`} backTo={origin?.back ?? `/orders/${id}`} canPrint={!!r} />
       {state.kind === 'loading' ? (
         <PageSpinner />
       ) : state.kind === 'missing' ? (
-        <Empty icon="🧾" title="Receipt not found" body="It may belong to another account." action={<Link to="/orders" className="font-semibold text-brand">See my orders</Link>} />
+        <Empty
+          icon="🧾"
+          title="Receipt not found"
+          body="It may belong to another account."
+          action={<Link to={origin?.back ?? '/orders'} className="font-semibold text-brand">{origin?.label ?? 'See my orders'}</Link>}
+        />
       ) : state.kind === 'error' ? (
         <ErrorState title="Couldn’t load this receipt" error={state.error} onRetry={load} />
       ) : (
@@ -86,7 +106,9 @@ export function ReceiptDocument({ r }: { r: ReceiptData }) {
   const items = Array.isArray(r.items) ? r.items : [];
   const refunded = Math.max(0, r.refundedPaise ?? 0);
   const sellerLines = addressLines(r.seller?.address);
-  const buyerLines = addressLines(r.buyer?.address);
+  const buyerMasked = isMaskedAddress(r.buyer?.address);
+  const buyerLines = buyerMasked ? [placeLine(r.buyer.address ?? {})].filter(Boolean) : addressLines(r.buyer?.address);
+  const rules = usePolicyRules();
   const showStore = !!r.seller?.storeName && r.seller.storeName !== r.seller.legalName;
   return (
     <article aria-label={`Order receipt ${r.receiptNumber}`} className="boli-doc mx-auto max-w-2xl rounded-xl bg-white p-5 text-[13px] leading-snug text-black shadow-xl sm:p-8">
@@ -127,6 +149,7 @@ export function ReceiptDocument({ r }: { r: ReceiptData }) {
           {buyerLines.map((l, i) => (
             <div key={i} className="break-words text-neutral-700">{l}</div>
           ))}
+          {buyerMasked && <div className="text-neutral-500">{MASKED_ADDRESS_NOTE}</div>}
         </div>
       </section>
 
@@ -189,7 +212,7 @@ export function ReceiptDocument({ r }: { r: ReceiptData }) {
         </p>
         <p>
           {r.platform?.companyLegalName || 'Boli Marketplace'} runs the Boli marketplace as an intermediary; the items above are sold by the seller named on this receipt.
-          Problems with an order can be reported in the Boli app within 48 hours of delivery.
+          Problems with an order can be reported in the Boli app within {rules.disputeWindowHours} hours of delivery.
         </p>
         <p>Computer-generated receipt; no signature required. Printed {dateTimeIst()}.</p>
       </section>

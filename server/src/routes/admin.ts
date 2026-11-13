@@ -4,6 +4,7 @@
 // audit log inside the same transaction, so an action is never recorded without happening or vice versa.
 import { Router } from 'express';
 import { z } from 'zod';
+import { MAX_COMMISSION_BPS } from '../config.ts';
 import type { Ctx } from '../context.ts';
 import type { Queryable } from '../db/index.ts';
 import { authMiddleware } from '../lib/auth.ts';
@@ -163,7 +164,7 @@ export function adminRoutes(ctx: Ctx) {
 
   r.post('/sellers/:id/approve', async (req, res) => {
     const body = z
-      .object({ founding: z.boolean().optional().default(false), commissionBps: z.number().int().min(0).max(3000).optional() })
+      .object({ founding: z.boolean().optional().default(false), commissionBps: z.number().int().min(0).max(MAX_COMMISSION_BPS).optional() })
       .parse(req.body ?? {});
     const bps = body.commissionBps ?? (body.founding ? 0 : ctx.config.fees.defaultCommissionBps);
     const sellerId = id(req);
@@ -205,7 +206,7 @@ export function adminRoutes(ctx: Ctx) {
   r.patch('/sellers/:id', async (req, res) => {
     const body = z
       .object({
-        commissionBps: z.number().int().min(0).max(3000).optional(),
+        commissionBps: z.number().int().min(0).max(MAX_COMMISSION_BPS).optional(),
         level: z.enum(LEVELS).optional(),
         founding: z.boolean().optional(),
       })

@@ -5,7 +5,7 @@ import { ReasonSheet } from '../../components/seller/ReasonSheet';
 import { Badge, Button, Card, Empty, Field, Input, Sheet } from '../../components/ui';
 import { get, patch, post } from '../../lib/api';
 import { DEFAULT_BID_LIMIT_PAISE, rupees, rupeesInput, timeAgo, TRUSTED_AFTER_ORDERS, TRUSTED_BID_LIMIT_PAISE } from '../../lib/format';
-import { ErrorLine, REFUND_UNSHIPPED_HINT, shouldClose, useAdminAction } from './shared';
+import { DELETED_USER, ErrorLine, isDeletedUser, phoneText, REFUND_UNSHIPPED_HINT, shouldClose, useAdminAction } from './shared';
 
 export interface AdminUser {
   id: string;
@@ -17,6 +17,8 @@ export interface AdminUser {
   createdAt: string;
   sellerStatus: string | null;
   isAdmin?: boolean;
+  /** When the account was deleted (anonymised), if the server sends it; else the "deleted:" phone tells. */
+  deletedAt?: string | null;
   /** Admin override of the exposure limit (paise); null = the default rule. */
   bidLimitPaise?: number | null;
   /** The limit that applies now (override, or ₹25,000 / ₹1,00,000 by delivered orders), when the server sends it. */
@@ -123,7 +125,19 @@ export function Users() {
       <Input placeholder="Search handle or phone" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search users" />
       {error && <ErrorLine text={error} onRetry={load} />}
       {rows && rows.length === 0 && <Empty icon="👤" title="No users found" />}
-      {rows?.map((u) => (
+      {rows?.map((u) => isDeletedUser(u) ? (
+        // An anonymised account: nothing to act on, and its placeholder phone is not a phone number.
+        <Card key={u.id} className="flex items-center justify-between gap-3 p-3">
+          <div className="min-w-0 text-sm">
+            <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+              {DELETED_USER}
+              <Badge>Deleted</Badge>
+              {u.sellerStatus && <Badge tone="brand">{u.sellerStatus}</Badge>}
+            </div>
+            <div className="truncate text-muted">@{u.handle} · joined {timeAgo(u.createdAt)}</div>
+          </div>
+        </Card>
+      ) : (
         <Card key={u.id} className="flex items-center justify-between gap-3 p-3">
           <div className="min-w-0 text-sm">
             <div className="flex flex-wrap items-center gap-1.5 font-semibold">
@@ -131,7 +145,7 @@ export function Users() {
               {u.sellerStatus && <Badge tone="brand">{u.sellerStatus}</Badge>}
               {u.banned && <Badge tone="bad">Banned</Badge>}
             </div>
-            <div className="truncate text-muted">+91 {u.phone} · {u.strikes} strikes · joined {timeAgo(u.createdAt)}</div>
+            <div className="truncate text-muted">{[phoneText(u.phone), `${u.strikes} strikes`, `joined ${timeAgo(u.createdAt)}`].filter(Boolean).join(' · ')}</div>
             <div className={`truncate text-xs ${u.bidLimitPaise != null ? 'text-gold' : 'text-muted'}`}>{bidLimitLine(u)}</div>
           </div>
           <div className="flex shrink-0 flex-col gap-1.5">

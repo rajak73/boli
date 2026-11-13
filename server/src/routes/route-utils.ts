@@ -37,6 +37,27 @@ export function requireStatus(o: { status: string }, allowed: readonly string[],
   }
 }
 
+/**
+ * Data minimisation (round 4 B5): how long after escrow release the seller still sees the buyer's full address
+ * (a reprinted slip, a late courier query). The buyer and admins always see it.
+ */
+export const SELLER_ADDRESS_DAYS = 30;
+
+/**
+ * SQL (for orders alias `o`): true when the seller should see only the buyer's name, city, state and pincode: the
+ * order was refunded before it ever shipped, or it completed more than SELLER_ADDRESS_DAYS ago (database time).
+ */
+export const sellerAddressMaskedSql = (o = 'o') =>
+  `((${o}.status = 'refunded' AND ${o}.shipped_at IS NULL) OR (${o}.status = 'completed' AND ` +
+  `COALESCE(${o}.completed_at, ${o}.delivered_at, ${o}.created_at) < now() - interval '${SELLER_ADDRESS_DAYS} days'))`;
+
+/** What a seller keeps of a minimised address: { name, city, state, pincode, masked: true } (no street, no phone). */
+export function maskedAddress(a: unknown) {
+  const o = (a && typeof a === 'object' ? a : {}) as Record<string, unknown>;
+  const text = (k: string) => (typeof o[k] === 'string' ? (o[k] as string).trim() : '');
+  return { name: text('name'), city: text('city'), state: text('state'), pincode: text('pincode'), masked: true as const };
+}
+
 /** Money still held in escrow for an order (total minus partial refunds). */
 export const refundable = (o: { total_paise: number; refunded_paise?: number | null }) => o.total_paise - (o.refunded_paise ?? 0);
 

@@ -398,6 +398,8 @@ function AddressStep({ onDone }: { onDone: () => void }) {
   const { me, refresh } = useAuth();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** 429: the delivery phone was changed too often today; shown on the Phone field (round 4). */
+  const [phoneError, setPhoneError] = useState<string | null>(null);
   const initial: Address = me?.address ?? {
     name: me?.name ?? '',
     phone: normalizeIndianPhone(me?.phone ?? ''),
@@ -411,12 +413,14 @@ function AddressStep({ onDone }: { onDone: () => void }) {
     if (busy) return;
     setBusy(true);
     setError(null);
+    setPhoneError(null);
     try {
       await patch('/me', { address: a });
       await refresh();
       onDone();
     } catch (err) {
-      setError(friendlyError(err));
+      if (err instanceof ApiError && err.status === 429) setPhoneError(err.message);
+      else setError(friendlyError(err));
     } finally {
       setBusy(false);
     }
@@ -424,7 +428,7 @@ function AddressStep({ onDone }: { onDone: () => void }) {
   return (
     <div className="space-y-3">
       <p className="text-sm text-white/80">Everything you win in this show ships together to this address.</p>
-      <AddressForm initial={initial} onSubmit={(a) => void save(a)} submitLabel="Save address" busy={busy} />
+      <AddressForm initial={initial} onSubmit={(a) => void save(a)} submitLabel="Save address" busy={busy} phoneError={phoneError} />
       <InlineError text={error} />
     </div>
   );

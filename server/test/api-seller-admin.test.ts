@@ -383,7 +383,7 @@ describe('R2: seller, admin, order and withdrawal routes (fix round 1)', () => {
     const upcoming = await addShow(seller.id, 'scheduled');
     expect((await call('POST', `/api/seller/lots/${lotId}/relist`, seller.token, {})).status).toBe(409); // its own show is over
     const someoneElse = await addShow((await addSeller('r2_other_seller')).id, 'scheduled');
-    expect((await call('POST', `/api/seller/lots/${lotId}/relist`, seller.token, { showId: someoneElse })).status).toBe(403);
+    expect((await call('POST', `/api/seller/lots/${lotId}/relist`, seller.token, { showId: someoneElse })).status).toBe(404); // round 4 B7
 
     const res = await call('POST', `/api/seller/lots/${lotId}/relist`, seller.token, { showId: upcoming, startPricePaise: 150_00 });
     expect(res.status).toBe(200);
@@ -404,9 +404,10 @@ describe('R2: seller, admin, order and withdrawal routes (fix round 1)', () => {
 
     const json = await call('GET', '/api/seller/statements', seller.token);
     expect(json.status).toBe(200);
-    expect(json.body.lines).toHaveLength(1);
-    expect(json.body.lines[0]).toMatchObject({ orderId, itemsPaise: 500_00, shippingPaise: 79_00, netPaise: settled.sellerNet });
-    expect(json.body.totals).toMatchObject({ orders: 1, netPaise: settled.sellerNet, commissionPaise: settled.commission, tdsPaise: settled.tds });
+    // Round 4 B3: the round-2 keys (lines, totals.orders/itemsPaise/netPaise) are gone; the contract-6 ones carry the same numbers.
+    expect(json.body.orders).toHaveLength(1);
+    expect(json.body.orders[0]).toMatchObject({ orderId, itemsTotalPaise: 500_00, shippingPaise: 79_00, sellerNetPaise: settled.sellerNet });
+    expect(json.body.totals).toMatchObject({ orderCount: 1, sellerNetPaise: settled.sellerNet, commissionPaise: settled.commission, tdsPaise: settled.tds });
 
     const csv = await call('GET', `/api/seller/statements?month=${json.body.month}&format=csv`, seller.token);
     expect(csv.status).toBe(200);
@@ -419,7 +420,7 @@ describe('R2: seller, admin, order and withdrawal routes (fix round 1)', () => {
     expect(lines[2]).toMatch(/^TOTAL,,1 orders,500\.00,/);
 
     expect((await call('GET', '/api/seller/statements?month=2026-13', seller.token)).status).toBe(400);
-    expect((await call('GET', '/api/seller/statements?month=2001-01', seller.token)).body.lines).toEqual([]);
+    expect((await call('GET', '/api/seller/statements?month=2001-01', seller.token)).body.orders).toEqual([]);
   });
 
   it('keeps contact details out of carriers and public reviews (SECURITY-10)', async () => {

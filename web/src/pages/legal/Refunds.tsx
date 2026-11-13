@@ -1,22 +1,27 @@
 import { Link } from 'react-router';
 import type { Platform } from '../../lib/platform';
 import { LegalPage, SupportContact, type LegalSection } from './LegalPage';
-import { RULES } from './rules';
+import { rulesOf } from './rules';
 
-const summary = () => (
+const summary = (p: Platform) => {
+  const R = rulesOf(p);
+  return (
   <>
     <p>
       Auction wins and purchases are final: there are no change-of-mind returns. You are protected if your order never arrives or is not as
-      described, and your money stays in escrow until you have had {RULES.disputeWindowHours} hours after delivery to check it.
+      described, and your money stays in escrow until you have had {R.disputeWindowHours} hours after delivery to check it.
     </p>
     <p>
       Refunds go to your Boli wallet straight away, and you can withdraw that money to your UPI ID. If a seller misses the shipping deadline you
       can cancel for a full refund.
     </p>
   </>
-);
+  );
+};
 
-const sections = (p: Platform): LegalSection[] => [
+const sections = (p: Platform): LegalSection[] => {
+  const R = rulesOf(p);
+  return [
   {
     id: 'final',
     title: 'Wins and purchases are final',
@@ -57,13 +62,13 @@ const sections = (p: Platform): LegalSection[] => [
     title: 'If the seller doesn’t ship',
     body: (
       <ul>
-        <li>Sellers must ship within {RULES.shipWithinHours} hours of the show ending. The ship-by date is shown on your order.</li>
+        <li>Sellers must ship within {R.shipWithinHours} hours of the show ending. The ship-by date is shown on your order.</li>
         <li>
           If the seller misses that deadline, you can <strong>cancel the order</strong> from the order page and get a full refund, including
           shipping.
         </li>
         <li>
-          If the order still hasn’t shipped {RULES.autoRefundAfterHours} hours after the deadline, we cancel it and refund you automatically.
+          If the order still hasn’t shipped {R.autoRefundAfterHours} hours after the deadline, we cancel it and refund you automatically.
         </li>
       </ul>
     ),
@@ -79,12 +84,12 @@ const sections = (p: Platform): LegalSection[] => [
             shipped.
           </li>
           <li>
-            For damaged, not-as-described and counterfeit items, report within <strong>{RULES.disputeWindowHours} hours of delivery</strong>. An
-            order counts as delivered when the courier confirms it, when you tap “I received my order”, or automatically {RULES.autoDeliverDays} days after it
+            For damaged, not-as-described and counterfeit items, report within <strong>{R.disputeWindowHours} hours of delivery</strong>. An
+            order counts as delivered when the courier confirms it, when you tap “I received my order”, or automatically {R.autoDeliverDays} days after it
             shipped. If your parcel hasn’t arrived, report it as not received before then.
           </li>
           <li>
-            Describe what is wrong and attach up to {RULES.evidencePhotos} clear photos: the item, the defect, the parcel and the shipping label. For
+            Describe what is wrong and attach up to {R.evidencePhotos} clear photos: the item, the defect, the parcel and the shipping label. For
             valuable items we strongly recommend recording an unboxing video before opening the parcel.
           </li>
         </ol>
@@ -139,12 +144,12 @@ const sections = (p: Platform): LegalSection[] => [
       <ul>
         <li>Money in your wallet is yours. It never expires and is never forfeited.</li>
         <li>
-          You can withdraw your available balance at any time (minimum {RULES.minWithdrawal}, maximum {RULES.maxWithdrawal} per request). Money
+          You can withdraw your available balance at any time (minimum {R.minWithdrawal}, maximum {R.maxWithdrawal} per request). Money
           held for active bids is available again once you are outbid or the lot ends.
         </li>
         <li>
-          Money you <strong>added</strong> in the last {RULES.coolingDays} days can be used on Boli immediately, but can be withdrawn only after{' '}
-          {RULES.coolingDays} days. This cooling period stops stolen cards and hijacked accounts from being cashed out. Refunds and sale proceeds
+          Money you <strong>added</strong> in the last {R.coolingDays} days can be used on Boli immediately, but can be withdrawn only after{' '}
+          {R.coolingDays} days. This cooling period stops stolen cards and hijacked accounts from being cashed out. Refunds and sale proceeds
           are not subject to it.
         </li>
         <li>
@@ -177,7 +182,8 @@ const sections = (p: Platform): LegalSection[] => [
       </p>
     ),
   },
-];
+  ];
+};
 
 export function RefundsPage() {
   return <LegalPage title="Refund & Cancellation" summary={summary} sections={sections} />;

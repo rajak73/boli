@@ -55,6 +55,17 @@ export const TERMS_VERSION = '2026-11-13';
 /** "Last updated" date shown on the legal pages. */
 export const POLICIES_UPDATED_AT = '2026-11-13';
 
+// Policy limits that are fixed in code (not configurable). Each is THE constant its rule is enforced with, and
+// GET /api/platform serves it in `rules` (round 4, B1), so the legal pages and the enforcement can't drift apart.
+/** Largest single wallet withdrawal (routes/withdrawals.ts). */
+export const MAX_WITHDRAWAL_PAISE = 1_00_000_00;
+/** Highest commission an admin can set for a seller (routes/admin.ts approve / edit). */
+export const MAX_COMMISSION_BPS = 3000;
+/** Highest shipping fee per show bundle a seller can charge (routes/seller.ts). */
+export const MAX_SHIPPING_FEE_PAISE = 500_00;
+/** Photos a buyer can attach to an issue (routes/orders.ts dispute). */
+export const MAX_EVIDENCE_PHOTOS = 6;
+
 /**
  * Who runs the marketplace (GET /api/platform, receipts, statements). The Consumer Protection (E-Commerce) Rules
  * 2020 require the legal name, address, customer care and a grievance officer to be shown. Always from the
@@ -207,6 +218,33 @@ function parseCors(v: string | undefined, devMode: boolean): string | string[] |
   if (!s) return devMode ? 'http://localhost:5173' : false;
   const list = s.split(',').map((x) => x.trim()).filter(Boolean);
   return list.length === 1 ? list[0] : list;
+}
+
+/**
+ * The policy numbers the legal pages quote (GET /api/platform `rules`, round 4 B1) must be whole numbers in the
+ * unit the policy states them in, or the page would print "48.5 hours" or round a rule that is enforced differently.
+ */
+function policyProblems(c: Pick<AppConfig, 'fees' | 'rules'>): string[] {
+  const out: string[] = [];
+  const whole = (name: string, v: number, max = Number.MAX_SAFE_INTEGER) => {
+    if (!Number.isSafeInteger(v) || v < 0 || v > max) out.push(`${name} must be a whole number from 0 to ${max.toLocaleString('en-IN')}`);
+  };
+  whole('COMMISSION_BPS', c.fees.defaultCommissionBps, MAX_COMMISSION_BPS);
+  whole('GST_ON_COMMISSION_BPS', c.fees.gstOnCommissionBps, 10_000);
+  whole('TDS_BPS', c.fees.tdsBps, 10_000);
+  whole('SHIPPING_FEE_PAISE', c.fees.shippingFeePaise, MAX_SHIPPING_FEE_PAISE);
+  if (!Number.isSafeInteger(c.rules.antiSnipeMs) || c.rules.antiSnipeMs < 0 || c.rules.antiSnipeMs % 1000 !== 0) {
+    out.push('ANTI_SNIPE_MS must be a whole number of seconds in milliseconds (e.g. 5000)');
+  }
+  whole('DISPUTE_WINDOW_HOURS', c.rules.disputeWindowHours);
+  whole('SHIP_WITHIN_HOURS', c.rules.shipWithinHours);
+  whole('AUTO_DELIVER_DAYS', c.rules.autoDeliverDays);
+  whole('AUTO_REFUND_AFTER_SHIP_BY_HOURS', c.rules.autoRefundAfterShipByHours);
+  whole('NEW_USER_ORDER_THRESHOLD', c.rules.newUserOrderThreshold);
+  whole('STRIKES_TO_SUSPEND', c.rules.strikesToSuspend);
+  whole('STRIKE_WINDOW_DAYS', c.rules.strikeWindowDays);
+  whole('MIN_WITHDRAWAL_PAISE', c.rules.minWithdrawalPaise, MAX_WITHDRAWAL_PAISE);
+  return out;
 }
 
 /** Format problems in the platform info (any mode: a value that is set must be valid). */
@@ -408,6 +446,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}, env: Env = proces
   if (!Number.isSafeInteger(trustedBidLimitPaise) || trustedBidLimitPaise < defaultBidLimitPaise) {
     problems.push('TRUSTED_BID_LIMIT_PAISE must be a whole number of paise, at least DEFAULT_BID_LIMIT_PAISE');
   }
+  problems.push(...policyProblems(config));
 
   problems.push(...platformProblems(config.platform));
 

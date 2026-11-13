@@ -153,23 +153,36 @@ const sections = (p: Platform): LegalSection[] => [
     id: 'retention',
     title: 'How long we keep it',
     body: (
-      <ul>
-        <li>
-          <strong>Your account</strong> is kept while you use Boli. When you delete it, your name, handle, phone number and address are removed or
-          replaced, and your sessions, push subscriptions, follows, watchlist and auto-bids are deleted.
-        </li>
-        <li>
-          <strong>Orders, receipts, wallet and payout records</strong> are kept for 8 years, because GST and income-tax law require us to keep
-          accounts and records for that long. After deletion they are kept in anonymised form, not linked to your name or phone.
-        </li>
-        <li>
-          <strong>Security and access logs</strong> are kept for 180 days, as the CERT-In directions under the IT Act require.
-        </li>
-        <li>
-          <strong>Chat, in-app notifications, reports and dispute evidence</strong> are kept as long as needed for moderation, disputes and legal
-          claims.
-        </li>
-      </ul>
+      <>
+        <ul>
+          <li>
+            <strong>Your account</strong> is kept while you use Boli.
+          </li>
+          <li>
+            <strong>When you delete your account</strong>, your name, handle and phone number are replaced (your handle becomes “deleted_…” and
+            your name “Deleted user”), your saved address is removed, and your sessions, devices, push subscriptions, follows, saved items, max
+            bids, show reminders and in-app notifications are deleted. Your phone number is freed, so you can sign up again later as a new
+            account.
+          </li>
+          <li>
+            <strong>Orders, receipts, wallet and payout records</strong> are kept for 8 years after deletion, because GST and income-tax law
+            require us to keep accounts and records for that long. The delivery name and address on each order stay on that order’s record and
+            receipt, but they are no longer linked to an account. A seller’s legal name, PAN, GSTIN and pickup address stay on their sales records
+            and statements for the same reason.
+          </li>
+          <li>
+            <strong>Chat messages, reviews and bid records</strong> (including the IP address and device ID recorded with each bid) stay, because
+            other people’s auctions, orders and our fraud and dispute checks depend on them. After deletion they are no longer linked to your name
+            or phone number: they show as “Deleted user”.
+          </li>
+          <li>
+            <strong>Security and access logs</strong> are kept for 180 days, as the CERT-In directions under the IT Act require.
+          </li>
+          <li>
+            <strong>Reports and dispute evidence</strong> are kept as long as needed for moderation, disputes and legal claims.
+          </li>
+        </ul>
+      </>
     ),
   },
   {
@@ -181,15 +194,17 @@ const sections = (p: Platform): LegalSection[] => [
         <ul>
           <li>
             <strong>Access:</strong> <strong>Me → Download my data</strong> gives you a file with your profile, address, orders, bids, wallet
-            history, recent notifications, reports, follows and push subscriptions.
+            history, recent notifications, reports, follows and push subscriptions. You can download it up to 3 times a day.
           </li>
           <li>
-            <strong>Correction:</strong> edit your name and delivery address any time in <Link to="/me">Me</Link>.
+            <strong>Correction:</strong> edit your name and delivery address any time in <Link to="/me">Me</Link>. The phone number on your
+            delivery address can be changed up to 5 times a day (it isn’t verified, so changes are limited to stop misuse).
           </li>
           <li>
             <strong>Erasure:</strong> <strong>Me → Delete account</strong> anonymises your account. It is available once you have no open orders,
-            active bids, wallet balance or pending withdrawals (so nobody loses money), and records the law requires us to keep are retained as
-            described above.
+            open disputes, active bids, wallet balance or pending withdrawals, and, if you sell, no unshipped orders, unpaid earnings or live show
+            (so nobody loses money or a parcel). Records the law requires us to keep are retained as described above. A suspended account can’t be
+            deleted from the app: to ask for erasure, write to <GrievanceContact p={p} />.
           </li>
           <li>
             <strong>Withdraw consent:</strong> delete your account, or turn off push notifications at any time. Withdrawing consent does not affect

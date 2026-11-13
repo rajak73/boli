@@ -6,6 +6,7 @@ import { ApiError, friendlyError, get, post } from '../lib/api';
 import { useAuth, type Me } from '../lib/auth';
 import { bidRoom, cleanRupeesTyping, DEFAULT_BID_LIMIT_PAISE, ledgerLabel, TRUSTED_AFTER_ORDERS, TRUSTED_BID_LIMIT_PAISE, parseRupees, rupees, rupeesInput, rupeesSigned, timeAgo, UPI_ID_RE, when } from '../lib/format';
 import { safeInternalPath } from '../lib/links';
+import { DEFAULT_RULES, usePolicyRules } from './legal/rules';
 import { suggestTopUpRupees, TOPUP_MAX_PAISE, TOPUP_MIN_PAISE, useTopUp } from '../lib/topup';
 
 interface WalletData {
@@ -58,9 +59,13 @@ export interface Withdrawal {
   resolvedAt?: string | null;
 }
 
-/** Server default (MIN_WITHDRAWAL_PAISE); a smaller balance can still be withdrawn in full. */
-export const WITHDRAW_MIN_PAISE = 100_00;
-export const WITHDRAW_MAX_PAISE = 1_00_000_00; // the usual per-transaction UPI limit (same as the server)
+/**
+ * Server defaults (MIN_WITHDRAWAL_PAISE; a smaller balance can still be withdrawn in full) and the per-request maximum
+ * (MAX_WITHDRAWAL_PAISE, the usual per-transaction UPI limit). The sheet uses the enforced values from GET /api/platform
+ * `rules` when the server sends them.
+ */
+export const WITHDRAW_MIN_PAISE = DEFAULT_RULES.minWithdrawalPaise;
+export const WITHDRAW_MAX_PAISE = DEFAULT_RULES.maxWithdrawalPaise;
 const UPI_KEY = 'boli.lastUpi';
 
 function rememberedUpi() {
@@ -465,6 +470,8 @@ export function WithdrawSheet({
    * refusal told us. Until then the wallet's available balance is the best guess.
    */
   const [serverCap, setServerCap] = useState<number | null>(null);
+  const rules = usePolicyRules();
+  const perRequestMax = rules.raw.maxWithdrawalPaise > 0 ? rules.raw.maxWithdrawalPaise : WITHDRAW_MAX_PAISE;
   const known = typeof withdrawable === 'number' && Number.isFinite(withdrawable) ? Math.max(0, withdrawable) : null;
   const upFront = Math.max(0, known === null ? available : Math.min(available, known));
   const maxOut = Math.max(0, serverCap === null ? upFront : Math.min(upFront, serverCap));
@@ -478,24 +485,26 @@ export function WithdrawSheet({
     setUpiBlurred(false);
     setError(null);
     setServerCap(null);
-    setAmount(upFront > 0 ? rupeesInput(Math.min(upFront, WITHDRAW_MAX_PAISE)) : '');
+    setAmount(upFront > 0 ? rupeesInput(Math.min(upFront, perRequestMax)) : '');
     setUpi((u) => u || rememberedUpi());
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const paise = parseRupees(amount);
   const upiId = upi.trim().toLowerCase();
-  const minPaise = Math.max(1, Math.min(WITHDRAW_MIN_PAISE, maxOut));
+  const minPaise = Math.max(1, Math.min(rules.raw.minWithdrawalPaise, maxOut));
+  // The binding limit is the smaller of what can leave now and the per-request maximum, and the message names that
+  // one: "up to ₹3,00,000" for ₹3,50,000 would be wrong when ₹1,00,000 is the most one request can take.
   const amountError =
     paise === null || paise === 0
       ? 'Enter an amount, e.g. 500 or 499.50'
       : paise < minPaise
         ? `The minimum withdrawal is ${rupees(minPaise)}`
-        : paise > maxOut
-          ? maxOut > 0
-            ? `You can withdraw up to ${rupees(maxOut)}${capped ? ' right now' : ''}`
-            : 'Nothing can be withdrawn right now'
-          : paise > WITHDRAW_MAX_PAISE
-            ? `You can withdraw up to ${rupees(WITHDRAW_MAX_PAISE)} at a time`
+        : maxOut <= 0
+          ? 'Nothing can be withdrawn right now'
+          : paise > Math.min(maxOut, perRequestMax)
+            ? perRequestMax < maxOut
+              ? `You can withdraw up to ${rupees(perRequestMax)} at a time`
+              : `You can withdraw up to ${rupees(maxOut)}${capped ? ' right now' : ''}`
             : undefined;
   const upiError = !UPI_ID_RE.test(upiId) ? 'Enter your UPI ID, e.g. name@okaxis' : undefined;
   const ok = !amountError && !upiError && paise !== null;
@@ -517,7 +526,7 @@ export function WithdrawSheet({
       const cap = e instanceof ApiError ? Number(e.data?.withdrawable) : NaN;
       if (Number.isFinite(cap) && cap >= 0) {
         setServerCap(cap);
-        setAmount(cap > 0 ? rupeesInput(Math.min(cap, available, WITHDRAW_MAX_PAISE)) : '');
+        setAmount(cap > 0 ? rupeesInput(Math.min(cap, available, perRequestMax)) : '');
       }
       setStep('form');
     } finally {
@@ -540,17 +549,18 @@ export function WithdrawSheet({
           <p className="text-sm text-muted">
             Money you don’t need for bidding goes back to your bank through UPI.{' '}
             {maxOut <= 0 ? 'Nothing can be withdrawn at the moment.' : capped ? `Up to ${rupees(maxOut)} can be withdrawn now.` : `You can withdraw up to ${rupees(maxOut)}.`}
+            {maxOut > perRequestMax ? ` At most ${rupees(perRequestMax)} per request.` : ''}
           </p>
           {cooling > 0 && (
             <p className="rounded-xl bg-gold/10 p-3 text-sm text-gold">
-              {rupees(cooling)} you added in the last 7 days can’t be withdrawn yet (this protects you if a card or UPI account is misused).
+              {rupees(cooling)} you added in the last {rules.coolingDays} days can’t be withdrawn yet (this protects you if a card or UPI account is misused).
               {nextReleaseAt ? ` More becomes available ${releasePhrase(nextReleaseAt)}.` : ''} You can still bid with it.
             </p>
           )}
           <Field label="Amount (₹)" error={amountFieldError}>
             <div className="flex gap-2">
               <Input inputMode="decimal" aria-label="Amount to withdraw in rupees" value={amount} onChange={(e) => setAmount(cleanRupeesTyping(e.target.value))} aria-invalid={!!amountFieldError} />
-              <Button type="button" variant="secondary" onClick={() => setAmount(rupeesInput(Math.min(maxOut, WITHDRAW_MAX_PAISE)))}>
+              <Button type="button" variant="secondary" onClick={() => setAmount(rupeesInput(Math.min(maxOut, perRequestMax)))}>
                 Max
               </Button>
             </div>

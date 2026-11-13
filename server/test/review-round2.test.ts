@@ -353,7 +353,7 @@ describe('engine refusals on seller routes use the HTTP status of their kind', (
     await a.close();
   });
 
-  it('404 unknown lot, 403 someone else\'s lot, 409 not running; validation stays 400', async () => {
+  it('404 unknown lot and someone else\'s lot (round 4 B7), 409 not running; validation stays 400', async () => {
     const dada = await a.login('9000000001');
     const cardWali = await a.login('9000000004');
     const cardWaliId = await a.userId('card_wali');
@@ -367,7 +367,7 @@ describe('engine refusals on seller routes use the HTTP status of their kind', (
     const unknown = await a.call('POST', `/api/seller/lots/${randomUUID()}/start`, dada, {});
     expect([unknown.status, unknown.body.code]).toEqual([404, 'NOT_FOUND']);
     const notMine = await a.call('POST', `/api/seller/lots/${lotId}/start`, cardWali, {});
-    expect([notMine.status, notMine.body.code]).toEqual([403, 'FORBIDDEN']);
+    expect([notMine.status, notMine.body.code]).toEqual([404, 'NOT_FOUND']);
     const notRunning = await a.call('POST', `/api/seller/lots/${lotId}/undo-start`, dada);
     expect([notRunning.status, notRunning.body.code]).toEqual([409, 'NOT_LIVE']);
     const badPrice = await a.call('POST', `/api/seller/lots/${lotId}/start`, dada, { startPricePaise: 50 });

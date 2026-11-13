@@ -7,18 +7,21 @@ import { ToastProvider } from './components/toast';
 import { tokenStore } from './lib/api';
 import { AuthProvider, useAuth, type Me } from './lib/auth';
 import { Home } from './pages/Home';
-import { Login } from './pages/Login';
-import { Onboarding } from './pages/Onboarding';
 import { ShowPage } from './pages/ShowPage';
-import { WalletPage } from './pages/Wallet';
-import { OrdersPage } from './pages/Orders';
-import { OrderDetail } from './pages/OrderDetail';
-import { MePage } from './pages/Me';
-import { AddressPage } from './pages/AddressPage';
-import { NotificationsPage } from './pages/Notifications';
-import { SellerProfile } from './pages/SellerProfile';
-import { SearchPage } from './pages/Search';
-import { NotFoundPage } from './pages/NotFound';
+// Home and the live room (shared show links) are in the main bundle; every other buyer screen, Log in included (once
+// per device), loads on first visit (round 4: the main chunk went from 465 kB to under 400 kB). The tab bar stays
+// while a tab's screen loads.
+const Login = lazy(() => import('./pages/Login').then((m) => ({ default: m.Login })));
+const OnboardingPage = lazy(() => import('./pages/Onboarding').then((m) => ({ default: m.Onboarding })));
+const WalletPage = lazy(() => import('./pages/Wallet').then((m) => ({ default: m.WalletPage })));
+const OrdersPage = lazy(() => import('./pages/Orders').then((m) => ({ default: m.OrdersPage })));
+const OrderDetail = lazy(() => import('./pages/OrderDetail').then((m) => ({ default: m.OrderDetail })));
+const MePage = lazy(() => import('./pages/Me').then((m) => ({ default: m.MePage })));
+const AddressPage = lazy(() => import('./pages/AddressPage').then((m) => ({ default: m.AddressPage })));
+const NotificationsPage = lazy(() => import('./pages/Notifications').then((m) => ({ default: m.NotificationsPage })));
+const SellerProfile = lazy(() => import('./pages/SellerProfile').then((m) => ({ default: m.SellerProfile })));
+const SearchPage = lazy(() => import('./pages/Search').then((m) => ({ default: m.SearchPage })));
+const NotFoundPage = lazy(() => import('./pages/NotFound').then((m) => ({ default: m.NotFoundPage })));
 // Seller and admin screens load on demand so buyers download less.
 const SellerApply = lazy(() => import('./pages/seller/Apply').then((m) => ({ default: m.SellerApply })));
 const SellerDashboard = lazy(() => import('./pages/seller/Dashboard').then((m) => ({ default: m.SellerDashboard })));
@@ -133,7 +136,9 @@ function TabLayout() {
   const sells = me?.sellerStatus === 'approved' || me?.sellerStatus === 'suspended';
   return (
     <div className="mx-auto min-h-dvh max-w-2xl pb-[calc(5rem+env(safe-area-inset-bottom))]">
-      <Outlet />
+      <Suspense fallback={<PageSpinner />}>
+        <Outlet />
+      </Suspense>
       <nav aria-label="Main" data-noprint className="safe-bottom fixed inset-x-0 bottom-0 z-40 border-t border-line bg-ink/95 backdrop-blur">
         <div className="mx-auto flex max-w-2xl">
           {tab('/', '🏠', 'Home')}
@@ -212,7 +217,7 @@ export const routes: RouteObject[] = [
           },
           {
             element: <RequireAuth />,
-            children: [{ path: '/onboarding', element: <Onboarding /> }],
+            children: [{ path: '/onboarding', element: <OnboardingPage /> }],
           },
           {
             element: <RequireAuth seller="approved" />,

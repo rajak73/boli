@@ -2,7 +2,7 @@
 // checklist with photos. Route: /seller/orders/print?showId=<id>[&all=1]
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { shortId, type Address, type SellerOrder } from '../../components/seller/types';
+import { isMaskedAddress, MASKED_ADDRESS_NOTE, placeLine, shortId, type Address, type SellerOrder } from '../../components/seller/types';
 import { Button, ErrorState, PageSpinner } from '../../components/ui';
 import { get } from '../../lib/api';
 import { dateTimeIst, rupees } from '../../lib/format';
@@ -99,13 +99,19 @@ function Slip({ o, storeName, pickup, printedAt }: { o: SellerOrder; storeName?:
       <div className="grid gap-3 py-3 sm:grid-cols-[3fr_2fr] print:grid-cols-[3fr_2fr]">
         <div>
           <div className="text-[11px] font-bold uppercase text-neutral-500">Ship to</div>
-          {a ? (
+          {a && isMaskedAddress(a) ? (
+            <>
+              {a.name ? <div className="text-base font-bold">{a.name}</div> : null}
+              <div>{placeLine(a)}</div>
+              <div className="font-semibold text-neutral-600">{MASKED_ADDRESS_NOTE}</div>
+            </>
+          ) : a ? (
             <>
               <div className="text-base font-bold">{a.name}</div>
               <div>{a.line1}{a.line2 ? `, ${a.line2}` : ''}</div>
-              <div>{a.city}, {a.state}</div>
+              <div>{[a.city, a.state].filter(Boolean).join(', ')}</div>
               <div className="text-base font-black tracking-wider">PIN {a.pincode}</div>
-              <div>📞 {a.phone}</div>
+              {a.phone ? <div>📞 {a.phone}</div> : null}
             </>
           ) : (
             <div className="font-semibold text-red-700">No address on this order. Contact Boli support before shipping.</div>

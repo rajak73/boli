@@ -11,11 +11,12 @@ import { LEGAL_LINKS } from '../lib/platform';
 import { bidRoom, rating, rupees, when } from '../lib/format';
 import { usePageTitle } from '../lib/title';
 
-/** GET a list; null while loading. */
-function useList<T = any>(path: string) {
+/** GET a list; null while loading. Not fetched when `enabled` is false (the list stays null). */
+function useList<T = any>(path: string, enabled = true) {
   const [data, setData] = useState<T[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const load = useCallback(async () => {
+    if (!enabled) return;
     try {
       const r = await get<T[] | { items: T[] }>(path);
       setData(Array.isArray(r) ? r : (r?.items ?? []));
@@ -23,7 +24,7 @@ function useList<T = any>(path: string) {
     } catch (e) {
       setError(e);
     }
-  }, [path]);
+  }, [path, enabled]);
   useEffect(() => {
     load();
   }, [load]);
@@ -81,6 +82,8 @@ function Section({ title, count, children }: { title: string; count?: number | n
   );
 }
 
+const SuspendedNote = () => <p className="text-sm text-muted">Not available while your account is suspended.</p>;
+
 const Loading = () => (
   <div className="flex justify-center py-4 text-muted">
     <Spinner small />
@@ -91,9 +94,13 @@ export function MePage() {
   const { me, wallet, unread, logout } = useAuth();
   const nav = useNavigate();
   const toast = useToast();
-  const saved = useList<SavedLot>('/me/watchlist');
-  const collection = useList('/me/collection');
-  const following = useList('/me/following');
+  // A suspended account keeps a restricted session (orders, wallet, data download): these lists answer 403 BANNED,
+  // so they aren't asked for and the page says why instead of showing three "Couldn’t load" errors with a useless Retry.
+  const suspended = !!me?.banned;
+  const listsOn = !!me && !suspended;
+  const saved = useList<SavedLot>('/me/watchlist', listsOn);
+  const collection = useList('/me/collection', listsOn);
+  const following = useList('/me/following', listsOn);
   const [removing, setRemoving] = useState<string | null>(null);
   const [askLogoutAll, setAskLogoutAll] = useState(false);
   const [askDelete, setAskDelete] = useState(false);
@@ -193,6 +200,20 @@ export function MePage() {
         </div>
       </div>
 
+      {suspended && (
+        <Card className="space-y-1 border-bad/50 p-4 text-sm">
+          <div className="font-bold text-bad">⛔ Your account is suspended</div>
+          <p className="text-muted">
+            You can’t bid, buy or chat. You can still see your orders, confirm deliveries, raise issues, withdraw your wallet balance and download
+            your data.{' '}
+            <Link to="/contact" className="font-semibold text-white underline">
+              Contact us
+            </Link>{' '}
+            if you think this is a mistake.
+          </p>
+        </Card>
+      )}
+
       <Card className="divide-y divide-line">
         {row('/wallet', '💰', 'Wallet', <span className="font-bold">{rupees(wallet?.available ?? 0)}</span>)}
         {room && row('/wallet', '🎯', 'Bid limit', <span className={`text-sm ${room.left > 0 ? 'text-muted' : 'font-semibold text-bad'}`}>{room.left > 0 ? `${rupees(room.left)} of ${rupees(room.limit)} free` : 'Limit reached'}</span>)}
@@ -204,7 +225,9 @@ export function MePage() {
       </Card>
 
       <Section title="Saved items" count={saved.data?.length}>
-        {saved.data === null ? (
+        {suspended ? (
+          <SuspendedNote />
+        ) : saved.data === null ? (
           saved.error ? <ErrorState compact title="Couldn’t load saved items" onRetry={saved.load} /> : <Loading />
         ) : saved.data.length === 0 ? (
           <p className="text-sm text-muted">Tap the bookmark on an upcoming item to save it. We’ll tell you the moment it goes up for bidding.</p>
@@ -246,7 +269,9 @@ export function MePage() {
       </Section>
 
       <Section title="My collection" count={collection.data?.length}>
-        {collection.data === null ? (
+        {suspended ? (
+          <SuspendedNote />
+        ) : collection.data === null ? (
           collection.error ? <ErrorState compact title="Couldn’t load your collection" onRetry={collection.load} /> : <Loading />
         ) : collection.data.length === 0 ? (
           <p className="text-sm text-muted">Items you win show up here.</p>
@@ -264,7 +289,9 @@ export function MePage() {
       </Section>
 
       <Section title="Following" count={following.data?.length}>
-        {following.data === null ? (
+        {suspended ? (
+          <SuspendedNote />
+        ) : following.data === null ? (
           following.error ? <ErrorState compact title="Couldn’t load who you follow" onRetry={following.load} /> : <Loading />
         ) : following.data.length === 0 ? (
           <p className="text-sm text-muted">Follow sellers to get alerts when they go live.</p>
@@ -333,6 +360,7 @@ export function MePage() {
       <DeleteAccountSheet
         open={askDelete}
         handle={me.handle}
+        suspended={suspended}
         onClose={() => setAskDelete(false)}
         onDeleted={accountDeleted}
         onDownload={exportData}

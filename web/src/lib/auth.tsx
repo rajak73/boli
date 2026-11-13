@@ -3,7 +3,7 @@ import { useToast } from '../components/toast';
 import { ApiError, get, tokenStore, UNAUTHORIZED_EVENT } from './api';
 import { safeInternalPath } from './links';
 import { disablePush } from './push';
-import { ensureSocketToken, reconnectSocket, SOCKET_REFUSED_EVENT, subscribe } from './socket';
+import { ensureSocketToken, reconnectSocket, SESSION_CHECK_EVENT, SOCKET_REFUSED_EVENT, subscribe } from './socket';
 
 export interface Address {
   name: string;
@@ -26,6 +26,11 @@ export interface Me {
   address: Address | null;
   isAdmin: boolean;
   strikes: number;
+  /**
+   * Suspended by Boli (a restricted session: orders, wallet, withdrawals and the data download only). Absent from
+   * older servers.
+   */
+  banned?: boolean;
   sellerStatus: 'pending' | 'approved' | 'rejected' | 'suspended' | null;
   storeName: string | null;
   /**
@@ -176,13 +181,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
     // The socket handshake was refused: re-check the session (a bad token gets cleared by /me's 401).
     const onRefused = () => void refresh();
+    // The socket said the session has ended (round 4): ask /me like any 401 would. A revoked token gets 401 there,
+    // which clears it and signs out (onUnauthorized re-handshakes as a guest, so a live room stays open and offers
+    // its own log-in sheet; other screens send the person to Log in with ?next=). A valid session just re-handshakes
+    // (the socket predated a login, or the server closed it for another reason).
+    let checking = false;
+    const onSessionCheck = async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        if (!tokenStore.get()) return reconnectSocket();
+        const m = await refresh();
+        if (m && tokenStore.get()) reconnectSocket();
+      } finally {
+        checking = false;
+      }
+    };
+    const onSessionCheckEvent = () => void onSessionCheck();
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
     window.addEventListener('storage', onStorage);
     window.addEventListener(SOCKET_REFUSED_EVENT, onRefused);
+    window.addEventListener(SESSION_CHECK_EVENT, onSessionCheckEvent);
     return () => {
       window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
       window.removeEventListener('storage', onStorage);
       window.removeEventListener(SOCKET_REFUSED_EVENT, onRefused);
+      window.removeEventListener(SESSION_CHECK_EVENT, onSessionCheckEvent);
     };
   }, [refresh, signedOut]);
 

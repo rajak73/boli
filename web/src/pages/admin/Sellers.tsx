@@ -7,9 +7,10 @@ import { useConfirm } from '../../components/seller/useConfirm';
 import { Badge, Button, Card, Empty, Field, Input, PageSpinner, Select, Sheet, Tabs } from '../../components/ui';
 import { get, patch, post } from '../../lib/api';
 import { catLabel, dateTimeIst, when } from '../../lib/format';
-import { AuditList, BankReveal, ErrorLine, REFUND_UNSHIPPED_HINT, shouldClose, useAdminAction, type AuditRow } from './shared';
+import { AuditList, BankReveal, DELETED_USER, ErrorLine, isDeletedUser, phoneText, REFUND_UNSHIPPED_HINT, shouldClose, useAdminAction, type AuditRow } from './shared';
 
-type Status = 'pending' | 'approved' | 'suspended' | 'rejected';
+/** 'closed': the seller deleted their account (round 3); hidden from buyers like a suspended store. */
+type Status = 'pending' | 'approved' | 'suspended' | 'rejected' | 'closed';
 const LEVELS = ['new', 'verified', 'pro', 'partner'] as const;
 const MAX_COMMISSION_BPS = 3000;
 
@@ -22,7 +23,9 @@ export interface AdminSeller {
   sellerTermsVersion?: string | null;
   sellerTermsAcceptedAt?: string | null;
   handle: string;
+  /** "deleted:<id>" once the account is deleted (never shown as a number). */
   phone: string;
+  deletedAt?: string | null;
   category: string;
   instagram?: string;
   bio?: string;
@@ -70,13 +73,14 @@ export function Sellers() {
 
   return (
     <div className="space-y-3">
-      <Tabs value={status} onChange={setStatus} tabs={[{ id: 'pending', label: 'Pending' }, { id: 'approved', label: 'Approved' }, { id: 'suspended', label: 'Suspended' }, { id: 'rejected', label: 'Rejected' }]} />
+      <Tabs value={status} onChange={setStatus} tabs={[{ id: 'pending', label: 'Pending' }, { id: 'approved', label: 'Approved' }, { id: 'suspended', label: 'Suspended' }, { id: 'rejected', label: 'Rejected' }, { id: 'closed', label: 'Closed' }]} />
       {error && <ErrorLine text={error} onRetry={load} />}
       {!rows ? (error ? null : <PageSpinner />) : rows.length === 0 ? <Empty title="No sellers here" /> : rows.map((s) => (
         <Card key={s.userId} className="space-y-1.5 p-4">
           <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0 font-bold">{s.storeName} <span className="text-sm font-normal text-muted">@{s.handle}</span></div>
+            <div className="min-w-0 font-bold">{s.storeName} <span className="text-sm font-normal text-muted">{isDeletedUser(s) ? DELETED_USER : `@${s.handle}`}</span></div>
             <div className="flex shrink-0 gap-1">
+              {s.status === 'closed' && <Badge>Closed</Badge>}
               {s.founding && <Badge tone="brand">Founding</Badge>}
               {s.strikes > 0 && <Badge tone="bad">{s.strikes} strikes</Badge>}
             </div>
@@ -84,10 +88,11 @@ export function Sellers() {
           <div className="text-sm">Legal name: {s.legalName || <span className="text-muted">not given</span>}</div>
           <div className="text-sm text-muted">{catLabel(s.category)} · {s.commissionBps / 100}% · {s.level} · applied {when(s.createdAt)}</div>
           {s.suspendedReason && s.status === 'suspended' && <div className="text-sm text-bad">Suspended: {s.suspendedReason}</div>}
+          {s.status === 'closed' && <div className="text-sm text-muted">Store closed: the seller deleted their account. Sales records are kept.</div>}
           <Button size="sm" variant={s.status === 'pending' ? 'primary' : 'secondary'} onClick={() => setOpen(s)}>{s.status === 'pending' ? 'Review application' : 'Manage seller'}</Button>
         </Card>
       ))}
-      <Sheet open={!!open} onClose={() => setOpen(null)} title={open ? `${open.storeName} · @${open.handle}` : undefined}>
+      <Sheet open={!!open} onClose={() => setOpen(null)} title={open ? `${open.storeName} · ${isDeletedUser(open) ? DELETED_USER : `@${open.handle}`}` : undefined}>
         {open && <SellerDetail key={open.userId} s={open} onChanged={load} />}
       </Sheet>
     </div>
@@ -132,7 +137,7 @@ function SellerDetail({ s, onChanged }: { s: AdminSeller; onChanged: () => void 
   return (
     <div className="space-y-4">
       <div className="space-y-1 text-sm">
-        <div className="text-muted">{catLabel(s.category)} · +91 {s.phone} · {s.instagram || 'no social link'}</div>
+        <div className="text-muted">{[catLabel(s.category), phoneText(s.phone) ?? (isDeletedUser(s) ? 'account deleted' : null), s.instagram || 'no social link'].filter(Boolean).join(' · ')}</div>
         <div>Legal name <b className="break-words">{s.legalName || '—'}</b>{!s.legalName && <span className="text-muted"> (applied before legal names were asked; buyers see the store name)</span>}</div>
         <div>PAN {s.pan ?? '—'} · GSTIN {s.gstin ?? '—'}</div>
         <div className="text-muted">{s.sellerTermsAcceptedAt ? `Seller Terms v${s.sellerTermsVersion ?? '?'} accepted ${dateTimeIst(s.sellerTermsAcceptedAt)}` : 'Seller Terms not accepted yet'}</div>

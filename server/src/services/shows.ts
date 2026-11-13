@@ -23,7 +23,7 @@ export async function getOwnedShow(ctx: Ctx, sellerId: string, showId: string) {
   const { rows } = await ctx.db.query('SELECT * FROM shows WHERE id = $1', [showId]);
   const show = rows[0];
   if (!show) throw notFound('Show');
-  if (show.seller_id !== sellerId) throw forbidden('Not your show');
+  if (show.seller_id !== sellerId) throw notFound('Show'); // same answer as an unknown id (round 4 B7)
   return show;
 }
 

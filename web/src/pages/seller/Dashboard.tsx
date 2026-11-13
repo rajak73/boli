@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { BankDetails, type BankInfo } from '../../components/seller/BankDetails';
+import { LegalNameBanner } from '../../components/seller/LegalName';
+import { bpsPercent, DEFAULT_RULES } from '../legal/rules';
 import { cleanRupeeInput, paiseToInput, rupeesToPaise } from '../../components/seller/money';
 import { Statements } from '../../components/seller/Statements';
 import { Badge, Button, Card, Empty, ErrorState, Field, Input, LiveBadge, PageSpinner, Select, Sheet, Textarea, TopBar } from '../../components/ui';
@@ -15,6 +17,8 @@ const MAX_SHIPPING_PAISE = 500_00;
 interface SellerMe extends BankInfo {
   status: 'none' | 'pending' | 'approved' | 'rejected' | 'suspended';
   storeName: string;
+  /** null: applied before legal names were asked (round 3); the banner asks for it. Absent from older servers. */
+  legalName?: string | null;
   category: string;
   founding: boolean;
   commissionBps: number;
@@ -31,6 +35,8 @@ interface SellerMe extends BankInfo {
   /** After a kill switch the seller can't go live until then (unless an admin clears it). */
   liveBlockedUntil?: string | null;
   payouts?: { id: string; createdAt: string; reference: string; amountPaise: number }[];
+  /** The rates the server settles with (GET /seller/me). */
+  fees?: { commissionBps?: number; gstOnCommissionBps?: number; tdsBps?: number } | null;
 }
 
 interface ShowRow {
@@ -97,6 +103,7 @@ export function SellerDashboard() {
             <p className="text-sm text-muted">{me.suspendedReason ? `Reason: ${me.suspendedReason}` : 'Your store can’t host shows right now.'} <SupportContact /></p>
             <p className="text-sm">You still need to ship paid orders, and your earnings stay safe.</p>
           </Card>
+          {me.legalName === null && <LegalNameBanner onSaved={load} />}
           <div className="grid grid-cols-2 gap-2">
             <Stat label="To ship" value={me.toShip} to="/seller/orders" highlight={me.toShip > 0} />
             <Stat label="Open disputes" value={me.disputes} to="/seller/orders?tab=disputed" highlight={me.disputes > 0} />
@@ -119,6 +126,7 @@ export function SellerDashboard() {
     <div>
       <TopBar title={me.storeName} pageTitle="Seller dashboard" right={<Button size="sm" onClick={() => setCreateOpen(true)}>+ New show</Button>} />
       <div className="space-y-5 p-4">
+        {me.legalName === null && <LegalNameBanner onSaved={load} />}
         {me.founding && <div className="rounded-xl bg-brand-soft px-3 py-2 text-sm">⭐ Founding seller · {me.commissionBps / 100}% commission</div>}
         {me.liveBlockedUntil && new Date(me.liveBlockedUntil).getTime() > Date.now() && (
           <div role="status" className="rounded-xl bg-bad/10 px-3 py-2 text-sm text-bad">
@@ -136,7 +144,8 @@ export function SellerDashboard() {
           <Stat label="Ready for payout" value={rupees(me.payable)} sub="after fees" />
         </div>
         <p className="text-xs text-muted">
-          Fees when an order completes: {me.commissionBps / 100}% commission on item value, 18% GST on that commission, and 0.1% TDS. Shipping is passed to you.
+          Fees when an order completes: {me.commissionBps / 100}% commission on item value, {bpsPercent(me.fees?.gstOnCommissionBps ?? DEFAULT_RULES.gstOnCommissionBps)} GST
+          on that commission, and {bpsPercent(me.fees?.tdsBps ?? DEFAULT_RULES.tdsBps)} TDS. Shipping is passed to you.
         </p>
         <Link to="/seller/orders" className="block rounded-xl border border-line bg-panel px-4 py-3 font-semibold">📦 Orders & shipping ›</Link>
 

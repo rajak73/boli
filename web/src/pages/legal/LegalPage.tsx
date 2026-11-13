@@ -83,8 +83,15 @@ export function LegalPage({
 
   // A link to /legal/terms#wallet: this page loads on demand, so the browser's own jump to the anchor
   // happened before the section existed. Scroll once it's rendered.
+  // A mangled fragment (a link cut short mid-escape, e.g. "#%E0%A4") must not crash the page: decodeURIComponent
+  // throws on it, so such a fragment is simply ignored.
   useEffect(() => {
-    const id = decodeURIComponent(hash.replace(/^#/, ''));
+    let id = '';
+    try {
+      id = decodeURIComponent(hash.replace(/^#/, ''));
+    } catch {
+      return;
+    }
     if (id) document.getElementById(id)?.scrollIntoView();
   }, [hash]);
 

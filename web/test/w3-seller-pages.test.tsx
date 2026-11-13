@@ -216,7 +216,8 @@ describe('fix round 1: seller dashboard and show editor', () => {
     api.on('GET', '/seller/statements', (req) =>
       req.query.get('format') === 'csv'
         ? 'Order,Net payout (INR)\r\nTOTAL,271.38\r\n'
-        : { month: req.query.get('month'), lines: [], totals: { orders: 3, grossPaise: 300_00, commissionPaise: 24_00, gstPaise: 4_32, tdsPaise: 30, netPaise: 271_38, refundedPaise: 0, refundedOrdersPaise: 0, payoutsPaise: 0 } },
+        : // round 4 (B3/B8): the contract-6 keys only; the round-2 names (orders, grossPaise, netPaise, lines) are gone
+          { month: req.query.get('month'), orders: [], totals: { orderCount: 3, itemsTotalPaise: 300_00, shippingPaise: 0, commissionPaise: 24_00, gstPaise: 4_32, tdsPaise: 30, sellerNetPaise: 271_38, refundedPaise: 0, refundedOrdersPaise: 0, payoutsPaise: 0 } },
     );
     const saved: string[] = [];
     (URL as any).createObjectURL = vi.fn((b: Blob) => {

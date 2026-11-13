@@ -200,6 +200,14 @@ export function LiveRoom({
         return;
       }
       switch (err?.code) {
+        case 'LINKED_ACCOUNT':
+          // The server's sentence as is (it deliberately says nothing about why), with the way to appeal.
+          toast({
+            text: err.message || 'You can’t bid in this show. Contact support if you think this is a mistake.',
+            tone: 'bad',
+            action: { label: 'Contact support', to: '/contact' },
+          });
+          return;
         case 'BID_LIMIT': {
           const l = limitOfError(data);
           if (l && ctx.lotId) setLimitSeen({ lotId: ctx.lotId, limit: l, me: meRef.current });

@@ -3,13 +3,13 @@
 // shows or lots or go live. Every order change locks the order row and goes through the order state machine.
 import { Router } from 'express';
 import { z } from 'zod';
-import { GSTIN_RE, TERMS_VERSION } from '../config.ts';
+import { GSTIN_RE, MAX_SHIPPING_FEE_PAISE, TERMS_VERSION } from '../config.ts';
 import type { Ctx } from '../context.ts';
 import type { Queryable } from '../db/index.ts';
 import { authMiddleware } from '../lib/auth.ts';
 import { encryptField, sellerBankContext } from '../lib/crypto.ts';
 import { assertNoContactInfo, containsContactInfo, moderateChat } from '../lib/moderation.ts';
-import { badRequest, camel, CATEGORY_IDS, conflict, forbidden, HttpError, notFound, uid } from '../lib/util.ts';
+import { badRequest, camel, CATEGORY_IDS, conflict, forbidden, HttpError, notFound, rupees, uid } from '../lib/util.ts';
 import { acct, balance } from '../services/ledger.ts';
 import { SHOW_STARTING_PUSH_MINUTES } from '../services/jobs.ts';
 import { BANK_CHANGE, BANK_CHANGE_HOLD_HOURS, PAYOUT_HOLD_COLS } from '../services/moderation.ts';
@@ -17,7 +17,9 @@ import { createNotification, createNotifications, pushNotifications, type Pendin
 import { addStrike, rawSql, refundOrder, transitionOrder } from '../services/orders.ts';
 import { cancelScheduledShow, endShow, getOwnedShow, goLive, hostNote, liveBlockedUntilSql } from '../services/shows.ts';
 import { addressSchema } from './me.ts';
-import { lockOrder, OPEN_ORDER_STATUSES, ORDER_STATUSES, orderFees, refundable, requireStatus, uploadUrl } from './route-utils.ts';
+import {
+  lockOrder, maskedAddress, OPEN_ORDER_STATUSES, ORDER_STATUSES, orderFees, refundable, requireStatus, sellerAddressMaskedSql, uploadUrl,
+} from './route-utils.ts';
 
 const paise = z.number().int().min(0).max(10_000_000_00);
 const LOT_TYPES = ['auction', 'sudden_death', 'buy_now'] as const;
@@ -113,7 +115,7 @@ const startTime = (now: number) =>
     }, `Pick a start time within the next ${MAX_SCHEDULE_DAYS} days`);
 const showTitle = z.string().trim().min(3).max(100);
 const showDescription = z.string().trim().max(1000);
-const shippingFee = z.number().int().min(0).max(500_00, 'Shipping can be at most ₹500');
+const shippingFee = z.number().int().min(0).max(MAX_SHIPPING_FEE_PAISE, `Shipping can be at most ${rupees(MAX_SHIPPING_FEE_PAISE)}`);
 
 /** Couriers sellers use in India. A known name is stored in this exact spelling, whatever the case typed. */
 export const CARRIERS = [
@@ -168,7 +170,7 @@ function assertLotText(l: { title?: string; description?: string; condition?: st
 
 /** Fulfilment waits for the show to end (orders keep collecting wins until then). */
 function lockedSellerOrder(o: { seller_id: string; show_status: string }, sellerId: string) {
-  if (o.seller_id !== sellerId) throw forbidden('Not your order');
+  if (o.seller_id !== sellerId) throw notFound('Order'); // someone else's: same answer as an unknown id (round 4 B7)
   if (o.show_status === 'live') throw badRequest('SHOW_LIVE', 'Orders can be handled after the show ends');
 }
 
@@ -343,18 +345,16 @@ export function sellerRoutes(ctx: Ctx) {
       .object({
         month: z
           .string()
-          .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'month: YYYY-MM')
+          // 20YY only: year 0000 is not a date in Postgres (it was a 500), and nothing predates the platform anyway.
+          .regex(/^20\d{2}-(0[1-9]|1[0-2])$/, 'month: YYYY-MM')
           .refine((m) => m <= currentMonth, 'Statements are available up to the current month')
           .optional(),
         format: z.enum(['json', 'csv']).optional().default('json'),
       })
       .parse(req.query);
     const month = query.month ?? currentMonth;
-    const [y, m] = month.split('-').map(Number);
-    // Legacy fields `from` / `to` (ISO with the IST offset); the queries take the month's first day and convert
-    // its IST midnight with AT TIME ZONE, so Postgres and PGlite agree on the boundaries.
-    const from = `${month}-01T00:00:00+05:30`;
-    const to = `${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}-01T00:00:00+05:30`;
+    // The queries take the month's first day and convert its IST midnight with AT TIME ZONE, so Postgres and PGlite
+    // agree on the boundaries.
     const firstDay = `${month}-01`;
     const inMonth = (col: string) =>
       `${col} >= ($2::date::timestamp AT TIME ZONE 'Asia/Kolkata') AND ${col} < (($2::date + interval '1 month') AT TIME ZONE 'Asia/Kolkata')`;
@@ -437,31 +437,49 @@ export function sellerRoutes(ctx: Ctx) {
       })),
       totals: {
         ...totals,
-        // Deprecated (round-2 dashboard card, web/src/components/seller/Statements.tsx): remove once nothing reads them.
-        orders: totals.orderCount,
-        itemsPaise: totals.itemsTotalPaise,
-        grossPaise: sum('grossPaise'),
-        netPaise: totals.sellerNetPaise,
+        // The dashboard card reads these two: payouts made and orders refunded in the month.
         payoutsPaise: payouts.reduce((a, p) => a + p.amount_paise, 0),
         refundedOrders: refunds[0].n,
         refundedOrdersPaise: refunds[0].paise,
       },
-      // Deprecated (same card): the order lines with the old key names, the IST bounds and the month's payouts.
-      from,
-      to,
-      lines: lines.map((l) => ({ ...l, itemsPaise: l.itemsTotalPaise, netPaise: l.sellerNetPaise })),
+      // The month's payouts (round 4 B3 dropped the round-2 keys totals.orders/itemsPaise/grossPaise/netPaise, lines,
+      // from and to).
       payouts: camel(payouts),
     });
   });
 
-  /** Seller settings: the default shipping fee for new shows (null = platform default). */
-  selling.patch('/me', async (req, res) => {
-    const body = z.object({ shippingFeePaise: shippingFee.nullable() }).partial().strict().parse(req.body ?? {});
-    if (body.shippingFeePaise !== undefined) {
-      await ctx.db.query('UPDATE sellers SET shipping_fee_paise = $2 WHERE user_id = $1', [req.user!.id, body.shippingFeePaise]);
-    }
-    const { rows } = await ctx.db.query('SELECT shipping_fee_paise FROM sellers WHERE user_id = $1', [req.user!.id]);
-    res.json({ shippingFeePaise: rows[0].shipping_fee_paise, defaultShippingFeePaise: rows[0].shipping_fee_paise ?? ctx.config.fees.shippingFeePaise });
+  /**
+   * Seller settings: the default shipping fee for new shows (null = platform default; approved sellers only), and
+   * (round 4 B2) the legal name of a seller who applied before round 3: accepted once, while none is on file, with the
+   * same rules as the application; after that 409 LEGAL_NAME_LOCKED (it is on receipts and statements already issued,
+   * so support changes it). A suspended seller may add it too: their statements carry it. Audited.
+   */
+  fulfilment.patch('/me', async (req, res) => {
+    const body = z.object({ shippingFeePaise: shippingFee.nullable(), legalName }).partial().strict().parse(req.body ?? {});
+    const userId = req.user!.id;
+    if (body.shippingFeePaise !== undefined && req.user!.sellerStatus !== 'approved') throw forbidden('Approved sellers only');
+    if (body.legalName !== undefined) assertNoContactInfo(body.legalName, 'legal name');
+    const row = await ctx.db.tx(async (q) => {
+      if (body.legalName !== undefined) {
+        // Guarded: two tabs racing both see "not on file", only one write wins.
+        const { rows: set } = await q.query(
+          `UPDATE sellers SET legal_name = $2 WHERE user_id = $1 AND (legal_name IS NULL OR btrim(legal_name) = '') RETURNING user_id`,
+          [userId, body.legalName],
+        );
+        if (!set[0]) throw conflict('LEGAL_NAME_LOCKED', 'Your legal name is on file. Contact support to change it.');
+        await ctx.audit(userId, 'seller.legal_name', 'seller', userId, { legalName: body.legalName }, q);
+      }
+      if (body.shippingFeePaise !== undefined) {
+        await q.query('UPDATE sellers SET shipping_fee_paise = $2 WHERE user_id = $1', [userId, body.shippingFeePaise]);
+      }
+      const { rows } = await q.query('SELECT shipping_fee_paise, legal_name FROM sellers WHERE user_id = $1', [userId]);
+      return rows[0];
+    });
+    res.json({
+      shippingFeePaise: row.shipping_fee_paise,
+      defaultShippingFeePaise: row.shipping_fee_paise ?? ctx.config.fees.shippingFeePaise,
+      legalName: row.legal_name ?? null,
+    });
   });
 
   // ---------------------------------------------------------------- shows
@@ -542,7 +560,7 @@ export function sellerRoutes(ctx: Ctx) {
     const { rows } = await q.query('SELECT * FROM shows WHERE id = $1 FOR UPDATE', [showId]);
     const show = rows[0];
     if (!show) throw notFound('Show');
-    if (show.seller_id !== sellerId) throw forbidden('Not your show');
+    if (show.seller_id !== sellerId) throw notFound('Show');
     return show;
   }
 
@@ -628,7 +646,7 @@ export function sellerRoutes(ctx: Ctx) {
     );
     const lot = rows[0];
     if (!lot) throw notFound('Lot');
-    if (lot.seller_id !== sellerId) throw forbidden('Not your lot');
+    if (lot.seller_id !== sellerId) throw notFound('Lot');
     return lot;
   }
 
@@ -792,7 +810,7 @@ export function sellerRoutes(ctx: Ctx) {
       const targetId = body.showId ?? src.show_id;
       const { rows: target } = await q.query('SELECT seller_id, status FROM shows WHERE id = $1', [targetId]);
       if (!target[0]) throw notFound('Show');
-      if (target[0].seller_id !== req.user!.id) throw forbidden('Not your show');
+      if (target[0].seller_id !== req.user!.id) throw notFound('Show');
       if (!['scheduled', 'live'].includes(target[0].status)) {
         throw conflict('PICK_SHOW', body.showId ? 'That show is over. Pick an upcoming show.' : 'This show is over. Pick an upcoming show to relist the item into.');
       }
@@ -954,7 +972,8 @@ export function sellerRoutes(ctx: Ctx) {
               u.handle AS buyer_handle, u.name AS buyer_name, sh.title AS show_title, sh.status AS show_status,
               d.id AS dispute_id, d.status AS dispute_status, d.reason AS dispute_reason, d.details AS dispute_details,
               d.evidence_urls AS dispute_evidence_urls, d.seller_response AS dispute_seller_response,
-              d.resolution_note AS dispute_resolution_note, d.created_at AS dispute_created_at
+              d.resolution_note AS dispute_resolution_note, d.created_at AS dispute_created_at,
+              ${sellerAddressMaskedSql('o')} AS address_masked
        FROM orders o JOIN users u ON u.id = o.buyer_id JOIN shows sh ON sh.id = o.show_id
        LEFT JOIN LATERAL (SELECT * FROM disputes WHERE order_id = o.id ORDER BY created_at DESC, id LIMIT 1) d ON TRUE
        WHERE ${where.join(' AND ')}
@@ -972,7 +991,17 @@ export function sellerRoutes(ctx: Ctx) {
       : { rows: [] as any[] };
     const byOrder = new Map<string, any[]>();
     for (const i of items) byOrder.set(i.order_id, [...(byOrder.get(i.order_id) ?? []), i]);
-    res.json(camel(rows.map((o) => ({ ...o, items: byOrder.get(o.id) ?? [], fees: orderFees(o, ctx.config.fees) }))));
+    res.json(
+      camel(
+        rows.map(({ address_masked, ...o }) => ({
+          ...o,
+          // Round 4 B5: refunded before shipping, or completed 30+ days ago: name, city, state, pincode only.
+          shipping_address: address_masked ? maskedAddress(o.shipping_address) : o.shipping_address,
+          items: byOrder.get(o.id) ?? [],
+          fees: orderFees(o, ctx.config.fees),
+        })),
+      ),
+    );
   });
 
   fulfilment.post('/orders/:id/pack', async (req, res) => {
@@ -1193,7 +1222,7 @@ export function sellerRoutes(ctx: Ctx) {
       );
       const d = rows[0];
       if (!d) throw notFound('Dispute');
-      if (d.seller_id !== req.user!.id) throw forbidden('Not your order');
+      if (d.seller_id !== req.user!.id) throw notFound('Dispute');
       if (d.status !== 'open') {
         throw new HttpError(409, 'STATE_CHANGED', `This dispute is already closed (${d.status})`, { status: d.status });
       }

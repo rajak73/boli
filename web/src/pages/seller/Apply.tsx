@@ -6,6 +6,8 @@ import { post } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { CATEGORIES } from '../../lib/format';
 import { TERMS_VERSION } from '../../lib/platform';
+import { cleanLegalName, legalNameProblem } from '../../components/seller/LegalName';
+import { usePolicyRules } from '../legal/rules';
 
 type Form = {
   storeName: string; legalName: string; bio: string; instagram: string; category: string; pan: string; gstin: string;
@@ -13,19 +15,8 @@ type Form = {
   pickupName: string; pickupPhone: string; line1: string; city: string; state: string; pincode: string;
 };
 
-/** "  Arjun   Mehta " -> "Arjun Mehta": what the server stores. */
-export const cleanLegalName = (s: string) => s.trim().replace(/\s+/g, ' ');
-/** Same characters the server accepts (letters in any script, digits, spaces and . , & ' ( ) / -). */
-const LEGAL_NAME_RE = /^[\p{L}\p{M}\d .,&'()/-]+$/u;
-
-/** The legal-name problem, or null. Mirrors the server (2-120 characters, no symbols). */
-export function legalNameProblem(raw: string): string | null {
-  const v = cleanLegalName(raw);
-  if (v.length < 2) return 'Enter your legal name (as on PAN or GST registration)';
-  if (v.length > 120) return 'At most 120 characters';
-  if (!LEGAL_NAME_RE.test(v)) return 'Letters, digits, spaces and . , & \' ( ) / - only';
-  return null;
-}
+// The legal-name rule is shared with the dashboard banner (components/seller/LegalName.tsx); re-exported for tests.
+export { cleanLegalName, legalNameProblem };
 
 /** Field-level problems, mirroring the server's checks so mistakes show before submitting. */
 export function applyProblems(f: Form): Partial<Record<keyof Form, string>> {
@@ -53,6 +44,7 @@ const DIGITS: (keyof Form)[] = ['bankAccount', 'bankAccountConfirm', 'pickupPhon
 
 export function SellerApply() {
   const { me, refresh } = useAuth();
+  const rules = usePolicyRules();
   const nav = useNavigate();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -163,7 +155,7 @@ export function SellerApply() {
               <a href="/legal/seller-terms" target="_blank" rel="noopener" className="font-semibold text-brand underline underline-offset-2">Seller Terms</a>{' '}
               and the{' '}
               <a href="/legal/prohibited-items" target="_blank" rel="noopener" className="font-semibold text-brand underline underline-offset-2">Prohibited Items Policy</a>,
-              including the commission, 18% GST on it and 0.1% TDS deducted from my sales.
+              including the commission, {rules.gstOnCommission} GST on it and {rules.tds} TDS deducted from my sales.
             </span>
           </label>
           {tried && !agreed && (

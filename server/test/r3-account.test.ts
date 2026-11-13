@@ -636,7 +636,7 @@ describe('authz sweep: no route acts on or reads another user’s or seller’s 
     ];
     for (const [method, url, body] of attempts) {
       const r = await a.call(method, url, rohan, body);
-      expect([403, 404], `${method} ${url} -> ${r.status}`).toContain(r.status);
+      expect(r.status, `${method} ${url} -> ${r.status}`).toBe(404); // round 4 B7: a stranger can't tell it exists
     }
     expect((await a.db.query('SELECT status FROM orders WHERE id = ANY($1::text[]) ORDER BY status', [[shipped.orderId, late.orderId, delivered.orderId]])).rows.map((r) => r.status)).toEqual([
       'delivered', 'paid', 'shipped',
@@ -688,7 +688,7 @@ describe('authz sweep: no route acts on or reads another user’s or seller’s 
     ];
     for (const [method, url, body] of attempts) {
       const r = await a.call(method, url, cardWali, body);
-      expect([403, 404], `${method} ${url} -> ${r.status} ${JSON.stringify(r.body)}`).toContain(r.status);
+      expect(r.status, `${method} ${url} -> ${r.status} ${JSON.stringify(r.body)}`).toBe(404); // round 4 B7
     }
     // Bulk routes skip orders that aren't the seller's instead of touching them.
     const bulk = await a.call('POST', '/api/seller/orders/bulk-pack', cardWali, { orderIds: [paid.orderId] });

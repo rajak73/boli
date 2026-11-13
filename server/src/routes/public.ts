@@ -7,6 +7,7 @@ import { authMiddleware } from '../lib/auth.ts';
 import { loadMyBundle } from '../lib/bundle.ts';
 import { limitRequests, type RateLimiter } from '../lib/ratelimit.ts';
 import { badRequest, camel, CATEGORIES, conflict, forbidden, isUuid, notFound } from '../lib/util.ts';
+import { platformRules } from '../services/policy.ts';
 import { videoToken } from '../services/video.ts';
 
 /** Lots buyers can still bid on or buy (sold, unsold, removed and withdrawn ones don't count). */
@@ -69,6 +70,8 @@ export function publicRoutes(ctx: Ctx, deps: { limiter: RateLimiter }) {
       grievanceOfficer: { name: p.grievanceOfficer.name, email: p.grievanceOfficer.email, phone: p.grievanceOfficer.phone },
       termsVersion: TERMS_VERSION,
       policiesUpdatedAt: POLICIES_UPDATED_AT,
+      // Round 4 B1: the policy numbers as enforced right now (env overrides applied), for the legal pages.
+      rules: platformRules(ctx.config),
     });
   });
 

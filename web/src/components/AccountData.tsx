@@ -67,11 +67,26 @@ export const ACCOUNT_BUSY_FIX: Record<string, { to: string; label: string; text:
   LIVE_SHOW: { to: '/seller', label: 'See my shows', text: 'One of your shows is live right now.' },
 };
 
+/** A reason this app doesn't know yet (a newer server), or one only support can settle. */
+const SUPPORT_FIX = { to: '/contact', label: 'Contact support', text: 'Something on your account is still open.' };
+
+/**
+ * The fix-it links for one ACCOUNT_BUSY reason: the screen that fixes it, plus Contact when the server says only
+ * support can settle it (a negative balance after a chargeback, money the store owes). Never none.
+ */
+export function busyFixes(r: BusyReason): { to: string; label: string }[] {
+  const fix = ACCOUNT_BUSY_FIX[r.code];
+  const needsSupport = /contact support/i.test(r.message ?? '');
+  if (!fix) return [SUPPORT_FIX];
+  return needsSupport ? [SUPPORT_FIX, fix] : [fix];
+}
+
 const CONFIRM_WORD = 'DELETE';
 
 export function DeleteAccountSheet({
   open,
   handle,
+  suspended = false,
   onClose,
   onDeleted,
   onDownload,
@@ -79,6 +94,8 @@ export function DeleteAccountSheet({
 }: {
   open: boolean;
   handle: string;
+  /** The account is suspended (GET /me `banned`): it can't delete itself, the Grievance Officer can erase it. */
+  suspended?: boolean;
   onClose: () => void;
   /** The account is gone: log out and leave. */
   onDeleted: () => void;
@@ -89,12 +106,15 @@ export function DeleteAccountSheet({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reasons, setReasons] = useState<BusyReason[] | null>(null);
+  /** The server refused with 403 BANNED (suspended since this page loaded). */
+  const [refusedBanned, setRefusedBanned] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setTyped('');
     setError(null);
     setReasons(null);
+    setRefusedBanned(false);
   }, [open]);
 
   const ready = typed.trim().toUpperCase() === CONFIRM_WORD;
@@ -110,6 +130,8 @@ export function DeleteAccountSheet({
         const list: BusyReason[] = Array.isArray(e.data?.reasons) ? e.data.reasons.filter((r: unknown) => r && typeof (r as BusyReason).code === 'string') : [];
         setReasons(list);
         if (!list.length) setError(e.message);
+      } else if (e instanceof ApiError && e.code === 'BANNED') {
+        setRefusedBanned(true);
       } else if (e instanceof ApiError && e.status === 404) {
         setError('Deleting your account isn’t available yet. Please try again later.');
       } else {
@@ -120,23 +142,54 @@ export function DeleteAccountSheet({
     }
   };
 
+  if (suspended || refusedBanned) {
+    // The server refuses (403 BANNED): deleting would free a suspended phone number for a fresh signup.
+    return (
+      <Sheet open={open} onClose={onClose} title="Your account is suspended" layer={55}>
+        <div className="space-y-2 text-sm leading-relaxed text-white/80">
+          <p>A suspended account can’t be deleted from the app.</p>
+          <p>
+            To ask for your personal data to be erased, write to our Grievance Officer. They acknowledge every request within 48 hours and
+            reply within one month.
+          </p>
+          <p>
+            You can still download a copy of your data.{' '}
+            <button type="button" className="font-semibold text-brand underline disabled:opacity-50" disabled={downloading} onClick={() => void onDownload()}>
+              {downloading ? 'Preparing your data…' : 'Download my data'}
+            </button>
+          </p>
+        </div>
+        <div className="mt-5 flex flex-col gap-2">
+          <Link to="/contact" onClick={onClose} className="flex h-11 items-center justify-center rounded-xl bg-brand-strong px-4 font-semibold text-white">
+            Contact the Grievance Officer
+          </Link>
+          <Button variant="ghost" onClick={onClose}>
+            Close
+          </Button>
+        </div>
+      </Sheet>
+    );
+  }
+
   if (reasons && reasons.length) {
     return (
       <Sheet open={open} onClose={() => !busy && onClose()} title="Finish these first" layer={55}>
         <p className="text-sm text-white/80">Your account can be deleted once nothing is open. Fix each item below, then check again.</p>
         <ul className="mt-4 space-y-2" aria-label="What to finish before deleting your account">
           {reasons.map((r, i) => {
-            const fix = ACCOUNT_BUSY_FIX[r.code];
+            const fixes = busyFixes(r);
             return (
               <li key={`${r.code}-${i}`} className="flex items-start gap-3 rounded-xl border border-line bg-panel-2 p-3 text-sm">
                 <span aria-hidden="true" className="mt-0.5 inline-block size-4 shrink-0 rounded border-2 border-gold" />
                 <div className="min-w-0 flex-1">
-                  <p className="break-words">{r.message || fix?.text || 'Something on your account is still open.'}</p>
-                  {fix && (
-                    <Link to={fix.to} onClick={onClose} className="mt-1 inline-block font-semibold text-brand">
-                      {fix.label} ›
-                    </Link>
-                  )}
+                  <p className="break-words">{r.message || ACCOUNT_BUSY_FIX[r.code]?.text || SUPPORT_FIX.text}</p>
+                  <div className="mt-1 flex flex-wrap gap-x-4">
+                    {fixes.map((f) => (
+                      <Link key={f.to + f.label} to={f.to} onClick={onClose} className="inline-block py-1 font-semibold text-brand">
+                        {f.label} ›
+                      </Link>
+                    ))}
+                  </div>
                 </div>
               </li>
             );
@@ -169,7 +222,10 @@ export function DeleteAccountSheet({
           <li>Your name, handle, phone number and address are removed, and you’re logged out on every device.</li>
           <li>Follows, saved items, max bids, reminders and notifications on your phones are deleted.</li>
           <li>If you sell on Boli, your store closes and scheduled shows are cancelled.</li>
-          <li>Orders, payments and wallet records are kept without your name for 8 years, as Indian tax law requires.</li>
+          <li>
+            Orders, receipts and wallet records are kept for 8 years, as Indian tax law requires (each order keeps the address it was shipped to).
+            Your chat messages, reviews and bids stay, shown as “Deleted user”.
+          </li>
           <li>Your phone number is freed: you can sign up again later as a new account.</li>
         </ul>
         <p>

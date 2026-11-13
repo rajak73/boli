@@ -6,7 +6,7 @@ import { copyText } from '../../components/seller/clipboard';
 import { downloadText, ordersToCsv } from '../../components/seller/csv';
 import { estimateSettlement } from '../../components/seller/money';
 import { ReasonSheet } from '../../components/seller/ReasonSheet';
-import { shortId, type SellerOrder } from '../../components/seller/types';
+import { isMaskedAddress, MASKED_ADDRESS_NOTE, placeLine, shortId, type SellerOrder } from '../../components/seller/types';
 import { Badge, Button, Card, Empty, ErrorState, Field, Input, PageSpinner, Select, Sheet, Tabs, Textarea, Thumb, TopBar } from '../../components/ui';
 import { useToast } from '../../components/toast';
 import { get, patch, post, type ApiError } from '../../lib/api';
@@ -37,8 +37,8 @@ export const cancelIsExcused = (code: CancelCode, shipBy: string | null, now = D
 const remainingOf = (o: SellerOrder) => Math.max(0, o.totalPaise - (o.refundedPaise ?? 0));
 const addressText = (o: SellerOrder) => {
   const a = o.shippingAddress;
-  if (!a) return '';
-  return `${a.name}, ${a.phone}\n${a.line1}${a.line2 ? `, ${a.line2}` : ''}\n${a.city}, ${a.state} ${a.pincode}`;
+  if (!a || isMaskedAddress(a)) return '';
+  return `${a.name}${a.phone ? `, ${a.phone}` : ''}\n${a.line1}${a.line2 ? `, ${a.line2}` : ''}\n${placeLine(a)}`;
 };
 
 interface ShowOption {
@@ -331,12 +331,20 @@ function OrderCard({
       </ul>
 
       {a && !live && (
-        <div className="mt-3 text-sm">
-          <div className="text-xs font-semibold text-muted">SHIP TO</div>
-          <div className="select-text">{a.name} · {a.phone}</div>
-          <div className="select-text text-muted">{a.line1}{a.line2 ? `, ${a.line2}` : ''}, {a.city}, {a.state} {a.pincode}</div>
-          {open && <button type="button" className="mt-1 text-xs font-semibold text-brand" onClick={onCopy}>Copy address</button>}
-        </div>
+        isMaskedAddress(a) ? (
+          <div className="mt-3 text-sm">
+            <div className="text-xs font-semibold text-muted">SHIPPED TO</div>
+            <div>{[a.name, placeLine(a)].filter(Boolean).join(' · ')}</div>
+            <div className="text-xs text-muted">{MASKED_ADDRESS_NOTE}</div>
+          </div>
+        ) : (
+          <div className="mt-3 text-sm">
+            <div className="text-xs font-semibold text-muted">SHIP TO</div>
+            <div className="select-text">{a.name}{a.phone ? ` · ${a.phone}` : ''}</div>
+            <div className="select-text text-muted">{a.line1}{a.line2 ? `, ${a.line2}` : ''}, {placeLine(a)}</div>
+            {open && <button type="button" className="mt-1 text-xs font-semibold text-brand" onClick={onCopy}>Copy address</button>}
+          </div>
+        )
       )}
 
       {o.trackingNumber && (
@@ -377,6 +385,13 @@ function OrderCard({
       )}
 
       <Fees o={o} />
+      <Link
+        to={`/orders/${o.id}/receipt?from=seller`}
+        aria-label={`Order receipt for order ${shortId(o.id)}`}
+        className="mt-2 inline-block py-1 text-xs font-semibold text-brand"
+      >
+        🧾 Order receipt
+      </Link>
 
       {open && !live && (
         <div className="mt-3 flex flex-wrap gap-2">
@@ -530,7 +545,7 @@ function ShipSheet({ order, mode, onClose, onDone }: { order: SellerOrder; mode:
           <ul className="mt-1 space-y-0.5">
             {order.items.map((i) => <li key={i.id} className="truncate">☐ {i.title}</li>)}
           </ul>
-          {a && <div className="mt-2 text-xs text-muted">To {a.name} · {a.city}, {a.state} {a.pincode}</div>}
+          {a && <div className="mt-2 text-xs text-muted">To {[a.name, placeLine(a)].filter(Boolean).join(' · ')}</div>}
         </div>
         <Field label="Courier">
           <Select value={carrier} onChange={(e) => (setDuplicate(null), setCarrier(e.target.value))}>

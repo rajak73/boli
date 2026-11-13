@@ -386,10 +386,10 @@ describe('Studio speed: start price override and undo start (wave 2 E)', () => {
     const lot = await f.addLot({ type: 'auction', start: 100 });
     const other = await f.addUser('other');
     await expectBidError(f.engine.cancelUnbidLot(f.sellerId, lot), 'NOT_LIVE');
-    await expectBidError(f.engine.cancelUnbidLot(other, lot), 'FORBIDDEN');
+    await expectBidError(f.engine.cancelUnbidLot(other, lot), 'NOT_FOUND'); // round 4 B7
     await expectBidError(f.engine.cancelUnbidLot(f.sellerId, 'nope'), 'NOT_FOUND');
     await f.engine.startLot(f.sellerId, lot);
-    await expectBidError(f.engine.cancelUnbidLot(other, lot), 'FORBIDDEN');
+    await expectBidError(f.engine.cancelUnbidLot(other, lot), 'NOT_FOUND'); // round 4 B7
     await f.engine.cancelUnbidLot(f.sellerId, lot);
     await expectBidError(f.engine.cancelUnbidLot(f.sellerId, lot), 'NOT_LIVE');
   });

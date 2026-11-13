@@ -453,6 +453,8 @@ export async function markDelivered(
   _emit: Emitter,
   orderId: string,
   by: 'buyer' | 'courier' | 'admin' | 'system',
+  /** config.rules.disputeWindowHours: the window the buyer's notification quotes (round 4: no hard-coded copy). */
+  disputeWindowHours = 48,
 ): Promise<{ order: OrderRow; pending: PendingNotification[] }> {
   const o = await getOrderForUpdate(q, orderId);
   if (o.status !== 'shipped') throw stateChanged(o.status);
@@ -463,7 +465,7 @@ export async function markDelivered(
       await createNotification(q, o.buyer_id, {
         kind: 'delivered',
         title: 'Your order was delivered',
-        body: 'Something wrong? You can raise an issue within 48 hours.',
+        body: `Something wrong? You can raise an issue within ${disputeWindowHours} hours.`,
         link: `/orders/${o.id}`,
       }),
     );

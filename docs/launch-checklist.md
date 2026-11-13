@@ -69,6 +69,11 @@ Order matters: the items at the top have the longest lead times.
     encryption key once set: it encrypts seller bank details.
   - `COMPANY_LEGAL_NAME`, `COMPANY_ADDRESS`, `COMPANY_CIN` and `SUPPORT_EMAIL`. Production refuses to boot
     without the required ones.
+- [ ] **Check any policy overrides in env** before deploying, for example `DISPUTE_WINDOW_HOURS`,
+      `ANTI_SNIPE_MS`, commission or shipping fee. The server refuses to boot when one is fractional or
+      negative, when `ANTI_SNIPE_MS` isn't whole seconds, when a commission is above 30% (3000 bps), or when
+      a shipping fee is above ₹500. The legal pages read these same values from `/api/platform`, so the
+      policy text always matches what is enforced.
 - [ ] **Uptime and error alerts.** Monitor `/api/health` and forward server logs. Admins already get
       in-app alerts for job failures.
 

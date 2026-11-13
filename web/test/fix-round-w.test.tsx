@@ -9,7 +9,6 @@ import type { ShowLot } from '../src/components/live/types';
 import { MePage } from '../src/pages/Me';
 import { draftFromLot, draftToInput, lotPatch } from '../src/components/LotForm';
 import { canRelist } from '../src/components/seller/LotSheets';
-import { statementTotals } from '../src/components/seller/Statements';
 import { mutedRows } from '../src/components/seller/MutedSheet';
 import { payoutsHeldUntil } from '../src/components/seller/BankDetails';
 import { api, tokenStore, UNAUTHORIZED_EVENT } from '../src/lib/api';
@@ -148,17 +147,6 @@ describe('money read-outs', () => {
     expect(holdParts({ lotId: 'l', title: 't', amountPaise: 11_000 })).toBeNull();
     expect(historyContext({ amountPaise: -1, createdAt: '', kind: 'capture', itemTitle: "'67 Camaro", showTitle: 'Treasure Hunt' })).toBe("'67 Camaro · Treasure Hunt");
     expect(historyContext({ amountPaise: 1, createdAt: '', kind: 'refund', memo: 'Seller cancelled' })).toBe('Seller cancelled');
-  });
-
-  it('reads the monthly statement totals the server sends (SELLER_ADMIN_UX-12)', () => {
-    const t = statementTotals({
-      month: '2026-10',
-      lines: [],
-      totals: { orders: 3, grossPaise: 30_000_00, commissionPaise: 2_400_00, gstPaise: 432_00, tdsPaise: 30_00, netPaise: 27_138_00, refundedPaise: 100_00, refundedOrdersPaise: 500_00, payoutsPaise: 20_000_00 },
-    });
-    expect(t).toEqual({ orders: 3, gross: 30_000_00, refunded: 600_00, commission: 2_400_00, gst: 432_00, tds: 30_00, net: 27_138_00, payouts: 20_000_00 });
-    // falls back to the order lines
-    expect(statementTotals({ lines: [{ grossPaise: 100, netPaise: 90, commissionPaise: 8, gstPaise: 1, tdsPaise: 1 }] })).toMatchObject({ orders: 1, gross: 100, net: 90 });
   });
 
   it('names why a payout is held (MONEY-7 / SELLER_ADMIN_UX-2)', () => {

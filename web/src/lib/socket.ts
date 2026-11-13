@@ -45,6 +45,22 @@ export type SocketFactory = (getToken: () => string | null, getAuth: () => Hands
 
 /** Window event fired when the server refuses the socket handshake (e.g. a revoked token). */
 export const SOCKET_REFUSED_EVENT = 'boli:socket-refused';
+/**
+ * Window event fired when the server says over the socket that this session has ended: an UNAUTHENTICATED answer to
+ * a bid, Buy Now, max bid, chat or reaction while a token is stored, or the server closing the socket (account
+ * deleted, banned, logged out everywhere: round 4). AuthProvider checks the session over HTTP, as for a 401.
+ */
+export const SESSION_CHECK_EVENT = 'boli:session-check';
+
+let lastServerClose = 0;
+
+function askSessionCheck() {
+  try {
+    window.dispatchEvent(new Event(SESSION_CHECK_EVENT));
+  } catch {
+    /* non-browser */
+  }
+}
 
 const defaultFactory: SocketFactory = (_getToken, getAuth) =>
   io({
@@ -99,6 +115,17 @@ function create(): SocketLike {
     if (refusedTimer) clearTimeout(refusedTimer);
     refusedTimer = null;
     if (clockUsers > 0) scheduleConnectSyncs();
+  });
+  // The server closed this socket itself (a revoked session): socket.io won't reconnect by itself, so check the
+  // session; AuthProvider then re-handshakes, as a guest if the session is gone.
+  // (The server also closes a socket that floods it with events: a second close within 10 s waits 5 s first.)
+  s.on('disconnect', (reason: unknown) => {
+    if (socket !== s || reason !== 'io server disconnect') return;
+    const now = Date.now();
+    const soon = now - lastServerClose < 10_000;
+    lastServerClose = now;
+    if (soon) setTimeout(() => socket === s && !s.connected && askSessionCheck(), 5_000);
+    else askSessionCheck();
   });
   // The server refused the handshake (middleware error): socket.io won't retry by itself.
   s.on('connect_error', () => {
@@ -181,8 +208,10 @@ export function emitAck<T = any>(event: string, payload: unknown, timeoutMs = 80
     // socket.timeout() also removes the packet from the send buffer when it fires.
     s.timeout(timeoutMs).emit(event, payload, (err: Error | null, res?: Ack<T>) => {
       if (err) return reject(new ApiError('The connection is slow. Please try again.', 'TIMEOUT', 0));
-      if (res && res.ok) resolve(res.data);
-      else reject(new ApiError(res?.error ?? 'Something went wrong', res?.code ?? 'ERROR', 400, res?.extra));
+      if (res && res.ok) return resolve(res.data);
+      // "Your session has ended": treated like an HTTP 401 (AuthProvider re-checks and signs out if it's gone).
+      if (res?.code === 'UNAUTHENTICATED' && tokenStore.get()) askSessionCheck();
+      reject(new ApiError(res?.error ?? 'Something went wrong', res?.code ?? 'ERROR', 400, res?.extra));
     });
   });
 }

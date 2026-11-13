@@ -4,6 +4,7 @@
 // (withdrawal:<id> -> external:payouts), or rejects the request and the money goes back to the wallet.
 import { Router } from 'express';
 import { z } from 'zod';
+import { MAX_WITHDRAWAL_PAISE } from '../config.ts';
 import type { Ctx } from '../context.ts';
 import type { Queryable } from '../db/index.ts';
 import { authMiddleware } from '../lib/auth.ts';
@@ -14,8 +15,7 @@ import { lockUser, TOPUP_COOLING_DAYS, withdrawableBalance } from '../services/w
 import { isUniqueViolation } from './route-utils.ts';
 
 const UPI_ID = /^[\w.-]{2,}@[a-zA-Z]{2,}$/;
-/** The usual per-transaction UPI limit. */
-const MAX_WITHDRAWAL_PAISE = 1_00_000_00;
+// MAX_WITHDRAWAL_PAISE (config.ts): the usual per-transaction UPI limit, also quoted by GET /api/platform rules.
 /** Open requests per user, so one account can't flood the ops queue. */
 const MAX_PENDING = 3;
 

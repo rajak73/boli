@@ -1,19 +1,24 @@
 import { Link } from 'react-router';
 import type { Platform } from '../../lib/platform';
 import { LegalPage, SupportContact, type LegalSection } from './LegalPage';
-import { RULES } from './rules';
+import { rulesOf } from './rules';
 
-const summary = () => (
+const summary = (p: Platform) => {
+  const R = rulesOf(p);
+  return (
   <>
     <p>
-      Each seller ships your items themselves, within {RULES.shipWithinHours} hours of the show ending, in one parcel per show. You pay the show’s
+      Each seller ships your items themselves, within {R.shipWithinHours} hours of the show ending, in one parcel per show. You pay the show’s
       shipping charge once per seller per show, however many lots you win.
     </p>
     <p>You get a tracking number when it ships. Boli delivers within India only, and all orders are prepaid from your wallet.</p>
   </>
-);
+  );
+};
 
-const sections = (p: Platform): LegalSection[] => [
+const sections = (p: Platform): LegalSection[] => {
+  const R = rulesOf(p);
+  return [
   {
     id: 'who',
     title: 'Who ships your order',
@@ -31,7 +36,7 @@ const sections = (p: Platform): LegalSection[] => [
       <>
         <ul>
           <li>
-            Each show has one flat shipping charge set by the seller (at most {RULES.maxShippingFee}). It is shown in the show before you bid and on
+            Each show has one flat shipping charge set by the seller (at most {R.maxShippingFee}). It is shown in the show before you bid and on
             your order.
           </li>
           <li>
@@ -50,11 +55,11 @@ const sections = (p: Platform): LegalSection[] => [
     body: (
       <>
         <p>
-          Sellers must hand your parcel to a courier within <strong>{RULES.shipWithinHours} hours of the show ending</strong>. The exact ship-by
+          Sellers must hand your parcel to a courier within <strong>{R.shipWithinHours} hours of the show ending</strong>. The exact ship-by
           date and time are shown on your order.
         </p>
         <p>
-          If the seller misses it, you can cancel the order for a full refund, and an order still unshipped {RULES.autoRefundAfterHours} hours after
+          If the seller misses it, you can cancel the order for a full refund, and an order still unshipped {R.autoRefundAfterHours} hours after
           the deadline is refunded automatically. See the <Link to="/legal/refunds">Refund &amp; Cancellation Policy</Link>.
         </p>
       </>
@@ -95,10 +100,10 @@ const sections = (p: Platform): LegalSection[] => [
         <ul>
           <li>the courier confirms delivery;</li>
           <li>you tap “I received my order” on the order; or</li>
-          <li>{RULES.autoDeliverDays} days have passed since it shipped with no delivery confirmation.</li>
+          <li>{R.autoDeliverDays} days have passed since it shipped with no delivery confirmation.</li>
         </ul>
         <p>
-          From delivery you have <strong>{RULES.disputeWindowHours} hours</strong> to report a damaged, wrong or counterfeit item. After that the
+          From delivery you have <strong>{R.disputeWindowHours} hours</strong> to report a damaged, wrong or counterfeit item. After that the
           seller is paid. If your parcel hasn’t arrived, report it as not received from the order page, which you can do any time after it ships.
         </p>
       </>
@@ -135,7 +140,8 @@ const sections = (p: Platform): LegalSection[] => [
       </p>
     ),
   },
-];
+  ];
+};
 
 export function ShippingPage() {
   return <LegalPage title="Shipping & Delivery" summary={summary} sections={sections} />;

@@ -11,6 +11,59 @@ import { api } from './api';
  * person actually saw, so a stale tab can't record consent to text it never showed.
  */
 export const TERMS_VERSION = '2026-11-13';
+/** "Last updated" date of the bundled policy text (server/src/config.ts POLICIES_UPDATED_AT; a parity test keeps them equal). */
+export const POLICIES_UPDATED_AT = '2026-11-13';
+
+/**
+ * The numbers the policies quote, as the server enforces them after env overrides (GET /api/platform `rules`,
+ * round 4). All integers. Older servers don't send them; pages then use pages/legal/rules.ts DEFAULT_RULES.
+ */
+export interface PolicyRules {
+  disputeWindowHours: number;
+  shipWithinHours: number;
+  autoRefundAfterHours: number;
+  autoDeliverDays: number;
+  topupCoolingDays: number;
+  minWithdrawalPaise: number;
+  maxWithdrawalPaise: number;
+  antiSnipeSeconds: number;
+  defaultBidLimitPaise: number;
+  trustedBidLimitPaise: number;
+  trustedAfterOrders: number;
+  trustedOrderMinPaise: number;
+  standardCommissionBps: number;
+  gstOnCommissionBps: number;
+  tdsBps: number;
+  maxCommissionBps: number;
+  strikesToSuspend: number;
+  strikeWindowDays: number;
+  maxShippingFeePaise: number;
+  maxEvidencePhotos: number;
+  bankChangeHoldHours: number;
+}
+
+export const POLICY_RULE_KEYS = [
+  'disputeWindowHours', 'shipWithinHours', 'autoRefundAfterHours', 'autoDeliverDays', 'topupCoolingDays',
+  'minWithdrawalPaise', 'maxWithdrawalPaise', 'antiSnipeSeconds', 'defaultBidLimitPaise', 'trustedBidLimitPaise',
+  'trustedAfterOrders', 'trustedOrderMinPaise', 'standardCommissionBps', 'gstOnCommissionBps', 'tdsBps',
+  'maxCommissionBps', 'strikesToSuspend', 'strikeWindowDays', 'maxShippingFeePaise', 'maxEvidencePhotos',
+  'bankChangeHoldHours',
+] as const satisfies readonly (keyof PolicyRules)[];
+
+/**
+ * The server's `rules`, keeping only whole, non-negative numbers (a missing or malformed value falls back to the
+ * bundled default for that one rule). null when the server sent no rules at all (an older server).
+ */
+export function parseRules(raw: unknown): Partial<PolicyRules> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const out: Partial<PolicyRules> = {};
+  for (const k of POLICY_RULE_KEYS) {
+    const v = r[k];
+    if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0) out[k] = v;
+  }
+  return Object.keys(out).length ? out : null;
+}
 
 export interface Platform {
   /** null only while the server can't be reached. */
@@ -24,6 +77,8 @@ export interface Platform {
   termsVersion: string;
   /** YYYY-MM-DD */
   policiesUpdatedAt: string;
+  /** The enforced policy numbers (only the valid ones); absent from a server that doesn't send them. */
+  rules?: Partial<PolicyRules>;
 }
 
 /** Shown until the real details arrive, or when they can't be loaded. Never invented contact details. */
@@ -36,7 +91,7 @@ export const FALLBACK_PLATFORM: Platform = {
   supportPhone: null,
   grievanceOfficer: { name: null, email: null, phone: null },
   termsVersion: TERMS_VERSION,
-  policiesUpdatedAt: TERMS_VERSION,
+  policiesUpdatedAt: POLICIES_UPDATED_AT,
 };
 
 /** Public pages that every footer and "About & legal" list links to. */
@@ -63,6 +118,7 @@ const isoDay = (v: unknown): string | null => (typeof v === 'string' && /^\d{4}-
 export function parsePlatform(raw: unknown): Platform {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const g = (r.grievanceOfficer && typeof r.grievanceOfficer === 'object' ? r.grievanceOfficer : {}) as Record<string, unknown>;
+  const rules = parseRules(r.rules);
   return {
     companyLegalName: text(r.companyLegalName, 200),
     companyAddress: text(r.companyAddress),
@@ -72,7 +128,8 @@ export function parsePlatform(raw: unknown): Platform {
     supportPhone: text(r.supportPhone, 40),
     grievanceOfficer: { name: text(g.name, 200), email: text(g.email, 200), phone: text(g.phone, 40) },
     termsVersion: text(r.termsVersion, 40) ?? TERMS_VERSION,
-    policiesUpdatedAt: isoDay(r.policiesUpdatedAt) ?? TERMS_VERSION,
+    policiesUpdatedAt: isoDay(r.policiesUpdatedAt) ?? POLICIES_UPDATED_AT,
+    ...(rules ? { rules } : {}),
   };
 }
 

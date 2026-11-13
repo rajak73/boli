@@ -288,6 +288,7 @@ describe('legal and paperwork API (round 3 contracts 1-6)', () => {
       grievanceOfficer: CONFIGURED.grievanceOfficer,
       termsVersion: '2026-11-13',
       policiesUpdatedAt: '2026-11-13',
+      rules: expect.any(Object), // round 4 B1 (checked in r4-server.test.ts)
     });
     expect([TERMS_VERSION, POLICIES_UPDATED_AT]).toEqual(['2026-11-13', '2026-11-13']);
     expect(r.headers['cache-control']).toBe('public, max-age=300');
@@ -567,7 +568,7 @@ describe('legal and paperwork API (round 3 contracts 1-6)', () => {
     expect((await a.call('GET', '/api/seller/statements?month=2025-04', seller.token)).body.totals.orderCount).toBe(1);
   });
 
-  it('statements: up to the current IST month only, sellers only, legacy seller fallbacks, round-2 fields kept', async () => {
+  it('statements: up to the current IST month only, sellers only, legacy seller fallbacks, round-2 fields dropped (round 4)', async () => {
     const seller = await addSeller('r3_stmt_legacy');
     const istMonth = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slice(0, 7);
     const now = new Date();
@@ -593,11 +594,12 @@ describe('legal and paperwork API (round 3 contracts 1-6)', () => {
     const buyer = await addUser('r3_stmt_not_seller');
     expect((await a.call('GET', `/api/seller/statements?month=${thisMonth}`, buyer.token)).status).toBe(403);
 
-    // The round-2 dashboard card (web/src/components/seller/Statements.tsx) still finds its fields.
+    // Round 4 B3: the deprecated round-2 keys are gone; payoutsPaise / refundedOrdersPaise (dashboard) stay.
     await addOrder(seller, buyer, { completedAt: now.toISOString() });
     const r = (await a.call('GET', `/api/seller/statements?month=${thisMonth}`, seller.token)).body;
-    expect(r.totals).toMatchObject({ orders: 1, orderCount: 1, netPaise: r.totals.sellerNetPaise, itemsPaise: 500_00, grossPaise: 579_00 });
-    expect(r.lines[0]).toMatchObject({ orderId: r.orders[0].orderId, itemsPaise: 500_00, netPaise: r.orders[0].sellerNetPaise });
+    expect(r.totals).toMatchObject({ orderCount: 1, itemsTotalPaise: 500_00, payoutsPaise: 0, refundedOrdersPaise: 0 });
+    for (const k of ['orders', 'itemsPaise', 'grossPaise', 'netPaise']) expect(r.totals).not.toHaveProperty(k);
+    for (const k of ['lines', 'from', 'to']) expect(r).not.toHaveProperty(k);
     expect(r).toHaveProperty('payouts');
     // The CSV download is unchanged.
     const csv = await a.call('GET', `/api/seller/statements?month=${thisMonth}&format=csv`, seller.token);

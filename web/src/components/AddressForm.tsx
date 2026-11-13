@@ -32,11 +32,14 @@ export function AddressForm({
   onSubmit,
   submitLabel = 'Save address',
   busy,
+  phoneError,
 }: {
   initial?: Address | null;
   onSubmit: (a: Address) => void;
   submitLabel?: string;
   busy?: boolean;
+  /** A server refusal about the phone (e.g. 429: the delivery phone can change 5 times a day), shown on that field. */
+  phoneError?: string | null;
 }) {
   const [a, setA] = useState<Address>({ ...EMPTY, ...(initial ?? {}), line2: initial?.line2 ?? '' });
   const [touched, setTouched] = useState<Partial<Record<Key, boolean>>>({});
@@ -66,7 +69,7 @@ export function AddressForm({
       <Field label="Full name" error={show('name')}>
         <Input {...field('name')} onChange={set('name')} autoComplete="name" maxLength={80} />
       </Field>
-      <Field label="Phone" error={show('phone')}>
+      <Field label="Phone" error={show('phone') || phoneError || undefined}>
         <Input {...field('phone')} onChange={set('phone', normalizeIndianPhone)} type="tel" inputMode="numeric" autoComplete="tel-national" />
       </Field>
       <Field label="House / flat, street" error={show('line1')}>

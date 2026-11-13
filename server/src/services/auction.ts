@@ -181,10 +181,13 @@ const ORPHAN_MIN_AGE_MS = 120_000;
 const DEFAULT_SETTLE_DELAYS = [500, 1_000, 2_000, 4_000, 8_000];
 const CLEANUP_DELAYS = [250, 1_000];
 const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+/** The LINKED_ACCOUNT refusal: deliberately says nothing about phone numbers (round 4 B4). */
+export const LINKED_ACCOUNT_MESSAGE = "You can't bid in this show. Contact support if you think this is a mistake.";
+export const LINKED_ACCOUNT_BUY_MESSAGE = "You can't buy in this show. Contact support if you think this is a mistake.";
 /** An auto-bid that fails with one of these is switched off and its owner told why. */
 const AUTO_STOP_CODES = new Set(['INSUFFICIENT_FUNDS', 'BID_LIMIT', 'BANNED', 'NOT_ADULT', 'NO_ADDRESS', 'LINKED_ACCOUNT', 'ORDER_CLOSED']);
 /** "Qualified" (the trusted limit) needs real orders: at least this value each, from this many sellers (FLOWS-14). */
-const CAP_MIN_ORDER_PAISE = 200_00;
+export const TRUSTED_ORDER_MIN_PAISE = 200_00;
 const CAP_MIN_SELLERS = 2;
 
 /**
@@ -239,7 +242,7 @@ const deviceIdOf = (meta: BidMeta): string | null =>
 const QUALIFIED_SQL = `(SELECT COUNT(*) >= $CAP_N AND COUNT(DISTINCT o.seller_id) >= ${CAP_MIN_SELLERS}
    FROM orders o
    WHERE o.buyer_id = u.id AND o.status IN ('delivered','completed')
-     AND o.items_total_paise - o.refunded_paise >= ${CAP_MIN_ORDER_PAISE}
+     AND o.items_total_paise - o.refunded_paise >= ${TRUSTED_ORDER_MIN_PAISE}
      AND o.delivered_at >= o.shipped_at + interval '24 hours')`;
 
 /** Orders that count toward exposure: bought but not delivered yet (net of partial refunds). */
@@ -558,7 +561,7 @@ export class AuctionEngine {
       );
       const lot = rows[0];
       if (!lot) throw new BidError('NOT_FOUND', 'Lot not found');
-      if (lot.seller_id !== sellerUserId) throw new BidError('FORBIDDEN', 'Not your lot');
+      if (lot.seller_id !== sellerUserId) throw new BidError('NOT_FOUND', 'Lot not found'); // round 4 B7: no existence oracle
       if (lot.show_status !== 'live') throw new BidError('SHOW_NOT_LIVE', 'Go live before starting an auction');
       if (lot.seller_status !== 'approved' || lot.seller_banned) {
         throw new BidError('SELLER_UNAVAILABLE', 'This seller account cannot run auctions right now');
@@ -734,11 +737,12 @@ export class AuctionEngine {
     if (!u.is_adult) throw new BidError('NOT_ADULT', verb === 'bid' ? 'Bidding is for users 18+ only' : 'Buying is for users 18+ only');
     if (!u.has_address) throw new BidError('NO_ADDRESS', verb === 'bid' ? 'Add a delivery address before bidding' : 'Add a delivery address first');
     // Shill-bidding guard: an account that shares a phone number with the seller can't bid on or buy their items.
+    // The address phone isn't verified, so the refusal must not say a phone matched, let alone which one (round 4
+    // B4: otherwise editing it and bidding tells anyone whether a number is a seller's). services/risk.ts counts
+    // these refusals (admins are alerted) and limits address-phone changes.
     for (const p of [u.phone, u.address_phone]) {
       const k = phoneKey(p);
-      if (k && sellerPhones.has(k)) {
-        throw new BidError('LINKED_ACCOUNT', "This account is linked to the seller's phone number, so it can't bid on or buy their items");
-      }
+      if (k && sellerPhones.has(k)) throw new BidError('LINKED_ACCOUNT', verb === 'bid' ? LINKED_ACCOUNT_MESSAGE : LINKED_ACCOUNT_BUY_MESSAGE);
     }
   }
 
@@ -1580,10 +1584,10 @@ export class AuctionEngine {
         [lotId],
       );
       if (!rows[0]) throw new BidError('NOT_FOUND', 'Lot not found');
-      if (rows[0].seller_id !== sellerUserId) throw new BidError('FORBIDDEN', 'Not your lot');
+      if (rows[0].seller_id !== sellerUserId) throw new BidError('NOT_FOUND', 'Lot not found');
       throw new BidError('NOT_LIVE', 'This lot is not running, so there is nothing to undo');
     }
-    if (found.sellerId !== sellerUserId) throw new BidError('FORBIDDEN', 'Not your lot');
+    if (found.sellerId !== sellerUserId) throw new BidError('NOT_FOUND', 'Lot not found');
     const l = found;
     // Same order as End show (show lock, then lot lock): no lot can start meanwhile, no bid is mid-flight.
     return this.withShowLock(l.showId, () =>

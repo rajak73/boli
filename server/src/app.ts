@@ -41,7 +41,8 @@ const ENGINE_LOCK = 424242;
 /**
  * HTTP status of an engine error raised through a REST route (the seller's start / start-next / undo-start).
  * Same codes and bodies as before; only the status says what kind of refusal it is, like every HttpError:
- * 404 unknown lot, 403 someone else's lot, 409 the lot's state moved on. Everything else stays 400.
+ * 404 unknown lot or someone else's lot (round 4: strangers can't tell them apart), 409 the lot's state moved on.
+ * Everything else stays 400.
  */
 const BID_ERROR_STATUS: Record<string, number> = {
   NOT_FOUND: 404,

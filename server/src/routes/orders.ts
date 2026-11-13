@@ -5,15 +5,15 @@
 // order, raise an issue); only reviews need an account in good standing.
 import { Router } from 'express';
 import { z } from 'zod';
+import { MAX_EVIDENCE_PHOTOS } from '../config.ts';
 import type { Ctx } from '../context.ts';
 import { authMiddleware } from '../lib/auth.ts';
 import { moderateText } from '../lib/moderation.ts';
-import { badRequest, camel, conflict, forbidden, notFound, uid } from '../lib/util.ts';
+import { badRequest, camel, conflict, notFound, uid } from '../lib/util.ts';
 import { createNotification, pushNotifications } from '../services/notifications.ts';
 import { loadOrder, markDelivered, refundOrder, transitionOrder } from '../services/orders.ts';
-import { isUniqueViolation, lockOrder, requireStatus, uploadUrl } from './route-utils.ts';
+import { isUniqueViolation, lockOrder, maskedAddress, requireStatus, sellerAddressMaskedSql, uploadUrl } from './route-utils.ts';
 
-const MAX_EVIDENCE_PHOTOS = 6;
 /** A review moves the seller's rating only for a real purchase: ₹200+ of items that spent a day in transit (FLOWS-14). */
 const RATED_MIN_ITEMS_PAISE = 200_00;
 const RATED_MIN_TRANSIT_MS = 24 * 3_600_000;
@@ -57,7 +57,7 @@ export function orderRoutes(ctx: Ctx) {
    */
   async function buyerOrder(orderId: string, buyerId: string) {
     const o = await loadOrder(ctx.db, orderId);
-    if (o.buyer_id !== buyerId) throw forbidden('Not your order');
+    if (o.buyer_id !== buyerId) throw notFound('Order'); // strangers can't tell it exists (round 4 B7)
     const { rows } = await ctx.db.query(
       `SELECT id, status, reason, details, evidence_urls, resolution_note, refund_paise, created_at, resolved_at
        FROM disputes WHERE order_id = $1 ORDER BY created_at DESC, id LIMIT 1`,
@@ -103,7 +103,7 @@ export function orderRoutes(ctx: Ctx) {
     const { rows } = await ctx.db.query(
       `SELECT o.id, o.buyer_id, o.seller_id, o.status, o.paid_at, o.items_total_paise, o.shipping_paise, o.total_paise,
               o.refunded_paise, o.shipping_address, b.name AS buyer_name, b.address AS buyer_address,
-              s.store_name, s.legal_name, s.gstin, s.pickup_address
+              s.store_name, s.legal_name, s.gstin, s.pickup_address, ${sellerAddressMaskedSql('o')} AS address_masked
        FROM orders o JOIN users b ON b.id = o.buyer_id JOIN sellers s ON s.user_id = o.seller_id
        WHERE o.id = $1`,
       [paramId(req)],
@@ -118,6 +118,10 @@ export function orderRoutes(ctx: Ctx) {
     // The address the parcel went to, as captured when the order was placed (the profile address only for old rows).
     const shipTo = o.shipping_address ?? o.buyer_address;
     const shipToName = typeof shipTo?.name === 'string' && shipTo.name.trim() ? shipTo.name.trim() : null;
+    // Round 4 B5: the seller's copy of an order refunded before shipping, or completed 30+ days ago, keeps only the
+    // buyer's name, city, state and pincode. The buyer and admins always see the full address.
+    const sellerView = o.seller_id === me.id && o.buyer_id !== me.id && !me.isAdmin;
+    const buyerAddress = sellerView && o.address_masked ? maskedAddress(shipTo) : postalAddress(shipTo);
     const platform = ctx.config.platform;
     res.json({
       orderId: o.id,
@@ -131,7 +135,7 @@ export function orderRoutes(ctx: Ctx) {
         gstin: o.gstin || null,
         address: postalAddress(o.pickup_address),
       },
-      buyer: { name: shipToName ?? o.buyer_name ?? '', address: postalAddress(shipTo) },
+      buyer: { name: shipToName ?? o.buyer_name ?? '', address: buyerAddress },
       items: items.map((i) => ({ title: i.title, pricePaise: i.price_paise, kind: i.kind })),
       itemsTotalPaise: o.items_total_paise,
       shippingPaise: o.shipping_paise,
@@ -144,7 +148,7 @@ export function orderRoutes(ctx: Ctx) {
   r.post('/:id/confirm-delivery', auth.requiredAllowBanned, async (req, res) => {
     await ctx.db.tx(async (q) => {
       const o = await lockOrder(q, paramId(req));
-      if (o.buyer_id !== req.user!.id) throw forbidden('Not your order');
+      if (o.buyer_id !== req.user!.id) throw notFound('Order');
       if (o.status === 'delivered') return; // a double tap: already done
       requireStatus(o, ['shipped'], 'Only shipped orders can be marked delivered');
       await markDelivered(q, ctx.emit, o.id, 'buyer');
@@ -156,7 +160,7 @@ export function orderRoutes(ctx: Ctx) {
   r.post('/:id/cancel-late', auth.requiredAllowBanned, async (req, res) => {
     const refund = await ctx.db.tx(async (q) => {
       const o = await lockOrder(q, paramId(req));
-      if (o.buyer_id !== req.user!.id) throw forbidden('Not your order');
+      if (o.buyer_id !== req.user!.id) throw notFound('Order');
       requireStatus(o, ['paid', 'packed'], 'Only orders that have not shipped yet can be cancelled');
       if (!o.sla_flagged) throw badRequest('NOT_ALLOWED', 'You can cancel only if the seller missed the shipping deadline');
       return refundOrder(q, ctx.emit, o.id, 'Seller missed the shipping deadline', {
@@ -185,7 +189,7 @@ export function orderRoutes(ctx: Ctx) {
     const hours = ctx.config.rules.disputeWindowHours;
     const { o, told } = await ctx.db.tx(async (q) => {
       const o = await lockOrder(q, paramId(req));
-      if (o.buyer_id !== req.user!.id) throw forbidden('Not your order');
+      if (o.buyer_id !== req.user!.id) throw notFound('Order');
       // Checked under the order lock: a concurrent dispute for the same order waits here and then sees this one.
       const { rows: existing } = await q.query(`SELECT 1 FROM disputes WHERE order_id = $1 AND status = 'open'`, [o.id]);
       if (existing[0]) throw conflict('ALREADY_DISPUTED', 'An issue is already open for this order');
@@ -231,7 +235,7 @@ export function orderRoutes(ctx: Ctx) {
     const comment = moderateText(body.comment, 500).text;
     await ctx.db.tx(async (q) => {
       const o = await lockOrder(q, paramId(req));
-      if (o.buyer_id !== req.user!.id) throw forbidden('Not your order');
+      if (o.buyer_id !== req.user!.id) throw notFound('Order');
       if (!['delivered', 'completed'].includes(o.status)) throw badRequest('BAD_STATE', 'You can rate after delivery');
       const { rows } = await q.query(
         `INSERT INTO reviews (order_id, buyer_id, seller_id, rating, comment) VALUES ($1,$2,$3,$4,$5)

@@ -155,8 +155,8 @@ describe('wave 2 seller + admin routes', () => {
 
       // Someone else's lot.
       const notMine = await call('POST', `/api/seller/lots/${lots[0]}/undo-start`, cardWali);
-      expect(notMine.status).toBe(403);
-      expect(notMine.body.code).toBe('FORBIDDEN');
+      expect(notMine.status).toBe(404); // round 4 B7: same answer as an unknown lot
+      expect(notMine.body.code).toBe('NOT_FOUND');
       await built.ctx.engine.cancelActive(showId);
       expect((await call('POST', `/api/seller/shows/${showId}/end`, dada)).status).toBe(200);
     });

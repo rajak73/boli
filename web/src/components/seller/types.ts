@@ -56,6 +56,37 @@ export interface Address {
   pincode: string;
 }
 
+/**
+ * A shipping address the server minimised for the seller (round 4, B5): an order refunded before it shipped, or one
+ * completed more than 30 days ago, keeps only the name and the city, state and PIN code. No street, no phone.
+ */
+export interface MaskedAddress {
+  name?: string | null;
+  city?: string | null;
+  state?: string | null;
+  pincode?: string | null;
+  masked: true;
+  line1?: undefined;
+  line2?: undefined;
+  phone?: undefined;
+}
+
+/**
+ * True when the street address isn't there to show: the server's `masked: true`, or (defensively) an address without
+ * line 1. Seller screens then say "Full address hidden for privacy" instead of printing half an address.
+ */
+export function isMaskedAddress<T extends { line1?: string | null }>(a: T | null | undefined): a is T & MaskedAddress {
+  return !!a && ((a as { masked?: unknown }).masked === true || !(typeof a.line1 === 'string' && a.line1.trim()));
+}
+
+/** "Pune, Maharashtra 411001" from whatever parts are there. */
+export function placeLine(a: { city?: string | null; state?: string | null; pincode?: string | null }): string {
+  const place = [a.city, a.state].filter((x) => x && String(x).trim()).join(', ');
+  return [place, a.pincode].filter((x) => x && String(x).trim()).join(' ');
+}
+
+export const MASKED_ADDRESS_NOTE = 'Full address hidden for privacy';
+
 export interface OrderItem {
   id: string;
   lotId: string;
@@ -80,7 +111,8 @@ export interface SellerOrder {
   gstPaise: number | null;
   tdsPaise: number | null;
   sellerNetPaise: number | null;
-  shippingAddress: Address | null;
+  /** The full address, or the minimised one (refunded before shipping, or completed 30+ days ago). */
+  shippingAddress: Address | MaskedAddress | null;
   carrier: string | null;
   trackingNumber: string | null;
   slaFlagged: boolean;

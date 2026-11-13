@@ -1,5 +1,6 @@
 // Building blocks shared by the admin tabs.
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router';
 import { copyText } from '../../components/seller/clipboard';
 import { cleanRupeeInput, rupeesToPaise } from '../../components/seller/money';
 import { shortId } from '../../components/seller/types';
@@ -7,6 +8,35 @@ import { Button, Field, Input, Sheet, Textarea } from '../../components/ui';
 import { useToast } from '../../components/toast';
 import { get, post, type ApiError } from '../../lib/api';
 import { rupees, timeAgo, when } from '../../lib/format';
+
+/**
+ * A deleted (anonymised) account: the server sets phone to "deleted:<id>", handle to "deleted_<8>" and name to
+ * "Deleted user" (round 3). `deletedAt` is used when a server sends it.
+ */
+export function isDeletedUser(u: { phone?: string | null; deletedAt?: string | null }): boolean {
+  return !!u.deletedAt || (typeof u.phone === 'string' && u.phone.startsWith('deleted:'));
+}
+
+/** "+91 98765 43210" for a real number; null for a deleted account's placeholder (never shown as a phone number). */
+export function phoneText(phone: string | null | undefined): string | null {
+  if (!phone || phone.startsWith('deleted:')) return null;
+  return `+91 ${phone}`;
+}
+
+export const DELETED_USER = 'Deleted user';
+
+/** "🧾 Receipt" for an order: the printable order receipt (admins may open any; Back returns to the console). */
+export function ReceiptLink({ orderId, className = '' }: { orderId: string; className?: string }) {
+  return (
+    <Link
+      to={`/orders/${encodeURIComponent(orderId)}/receipt?from=admin`}
+      aria-label={`Receipt for order ${shortId(orderId)}`}
+      className={`inline-block py-1 text-xs font-semibold text-brand ${className}`}
+    >
+      🧾 Receipt
+    </Link>
+  );
+}
 
 export type ActionResult = { ok: true } | { ok: false; code: string };
 

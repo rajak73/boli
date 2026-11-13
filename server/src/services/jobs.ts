@@ -104,7 +104,7 @@ export async function runJobsOnce(ctx: Ctx): Promise<JobStats> {
       [r.autoDeliverDays],
     );
     stats.autoDelivered = await each('auto-deliver', rows.map((x) => x.id), async (id) => {
-      const out = await db.tx((q) => markDelivered(q, emit, id, 'courier'));
+      const out = await db.tx((q) => markDelivered(q, emit, id, 'courier', r.disputeWindowHours));
       pushNotifications(emit, out.pending); // after COMMIT
     });
   });
@@ -321,9 +321,21 @@ export async function runJobsOnce(ctx: Ctx): Promise<JobStats> {
     for (const sh of shows) {
       try {
         const who = sh.store_name?.trim() || 'A seller you follow';
-        const title = `${who} goes live in ${sh.minutes} min`;
+        let title = `${who} goes live in ${sh.minutes} min`;
         const link = `/show/${sh.id}`;
         const out = await db.tx(async (q) => {
+          // Round 4 review: the show may have been cancelled, gone live or moved since the SELECT above. Re-read it
+          // under a share lock (cancel, go-live, reschedule and account deletion update or lock this row, so they
+          // wait for us or we for them): otherwise "goes live in 5 min" could land after "was cancelled" or "is LIVE".
+          const { rows: still } = await q.query<{ minutes: number }>(
+            `SELECT GREATEST(1, CEIL(EXTRACT(EPOCH FROM (scheduled_at - now())) / 60))::int AS minutes FROM shows
+             WHERE id = $1 AND status = 'scheduled' AND scheduled_at > now() AND scheduled_at <= now() + ($2::int * interval '1 minute')
+             FOR SHARE`,
+            [sh.id, SHOW_STARTING_PUSH_MINUTES],
+          );
+          if (!still[0]) return null;
+          sh.minutes = still[0].minutes;
+          title = `${who} goes live in ${sh.minutes} min`;
           const { rows } = await q.query<{ user_id: string }>(
             `INSERT INTO show_push_sent (show_id, user_id)
              SELECT $1, t.user_id FROM (

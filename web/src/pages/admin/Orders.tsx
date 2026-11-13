@@ -4,7 +4,7 @@ import { shortId } from '../../components/seller/types';
 import { Badge, Button, Card, Empty, Input, PageSpinner, Select } from '../../components/ui';
 import { get } from '../../lib/api';
 import { ORDER_STATUS, rupees, when } from '../../lib/format';
-import { ErrorLine, REFUNDABLE, RefundSheet, type RefundTarget } from './shared';
+import { ErrorLine, ReceiptLink, REFUNDABLE, RefundSheet, type RefundTarget } from './shared';
 
 export interface AdminOrder extends RefundTarget {
   itemsTotalPaise?: number;
@@ -69,6 +69,7 @@ function OrderRow({ o, onRefund }: { o: AdminOrder; onRefund: () => void }) {
         <div className="text-muted">
           {rupees(o.totalPaise)}{refunded > 0 ? ` · refunded ${rupees(refunded)}` : ''}{o.createdAt ? ` · ${when(o.createdAt)}` : ''}
         </div>
+        <ReceiptLink orderId={o.id} />
       </div>
       {canRefund(o) && <Button size="sm" variant="danger" className="shrink-0" onClick={onRefund}>Refund…</Button>}
     </Card>
@@ -99,6 +100,7 @@ export function Late() {
           <div className="min-w-0 text-sm">
             <div className="truncate font-bold">{o.storeName} → @{o.buyerHandle}</div>
             <div className="text-muted">{o.shipBy ? `Due ${when(o.shipBy)} · ` : ''}{rupees(o.totalPaise)} · {o.status}</div>
+            <ReceiptLink orderId={o.id} />
           </div>
           {canRefund(o) && <Button size="sm" variant="danger" className="shrink-0" onClick={() => setRefundFor(o)}>Refund…</Button>}
         </Card>

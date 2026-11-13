@@ -1,23 +1,31 @@
 import { Link } from 'react-router';
 import type { Platform } from '../../lib/platform';
 import { GrievanceContact, LegalPage, operatorName, SupportContact, type LegalSection } from './LegalPage';
-import { RULES } from './rules';
+import { rupees } from '../../lib/format';
+import { feeExample, rulesOf } from './rules';
 
-const summary = () => (
+const summary = (p: Platform) => {
+  const R = rulesOf(p);
+  return (
   <>
     <p>
       You sell in your own name; Boli runs the marketplace, takes payment from the buyer up front and holds it until delivery. After the{' '}
-      {RULES.disputeWindowHours}-hour issue window we release your money minus our commission, {RULES.gstOnCommission} GST on that commission, and{' '}
-      {RULES.tds} TDS.
+      {R.disputeWindowHours}-hour issue window we release your money minus our commission, {R.gstOnCommission} GST on that commission, and{' '}
+      {R.tds} TDS.
     </p>
     <p>
-      Ship within {RULES.shipWithinHours} hours, describe items honestly, and never sell fakes or bid on your own lots. Late shipping and upheld
-      complaints earn strikes; {RULES.strikesToSuspend} strikes in {RULES.strikeWindowDays} days suspend your store automatically.
+      Ship within {R.shipWithinHours} hours, describe items honestly, and never sell fakes or bid on your own lots. Late shipping and upheld
+      complaints earn strikes; {R.strikesToSuspend} strikes in {R.strikeWindowDays} days suspend your store automatically.
     </p>
   </>
-);
+  );
+};
 
-const sections = (p: Platform): LegalSection[] => [
+const sections = (p: Platform): LegalSection[] => {
+  const R = rulesOf(p);
+  // Worked out with the server's own rounding, so the example always matches a real statement.
+  const ex = feeExample(R.raw);
+  return [
   {
     id: 'agreement',
     title: 'This agreement',
@@ -89,22 +97,22 @@ const sections = (p: Platform): LegalSection[] => [
         <ul>
           <li>
             <strong>Commission</strong> is a percentage of the item price (the winning bid or “Buy now” price). It is not charged on shipping. Your
-            rate is shown on your seller dashboard; the standard rate is {RULES.standardCommission}, and founding sellers may get a lower rate for a
+            rate is shown on your seller dashboard; the standard rate is {R.standardCommission}, and founding sellers may get a lower rate for a
             launch period. A rate change applies only to lots started after the change; existing orders keep the rate they were sold at.
           </li>
           <li>
-            <strong>GST on commission:</strong> {RULES.gstOnCommission} GST is added to our commission. Your monthly statement includes a tax invoice
+            <strong>GST on commission:</strong> {R.gstOnCommission} GST is added to our commission. Your monthly statement includes a tax invoice
             for our platform services{p.gstin ? <>, issued under our GSTIN {p.gstin}</> : null}.
           </li>
           <li>
-            <strong>TDS:</strong> as an e-commerce operator we deduct {RULES.tds} of the gross amount of each sale (items plus shipping, less refunds)
+            <strong>TDS:</strong> as an e-commerce operator we deduct {R.tds} of the gross amount of each sale (items plus shipping, less refunds)
             under section 194-O of the Income-tax Act, 1961 (section 393 of the Income-tax Act, 2025 from 1 April 2026), deposit it with the
             government against your PAN, and it appears in your Form 26AS / annual information statement.
           </li>
         </ul>
         <p>
-          <strong>Example</strong> at {RULES.standardCommission}: a ₹1,000 lot with ₹79 shipping. Commission ₹80, GST on it ₹14.40, TDS ₹1.08 (0.1% of
-          ₹1,079). You receive ₹983.52.
+          <strong>Example</strong> at {R.standardCommission}: a {rupees(ex.items)} lot with {rupees(ex.shipping)} shipping. Commission{' '}
+          {rupees(ex.commission)}, GST on it {rupees(ex.gst)}, TDS {rupees(ex.tds)} ({R.tds} of {rupees(ex.total)}). You receive {rupees(ex.net)}.
         </p>
       </>
     ),
@@ -116,11 +124,11 @@ const sections = (p: Platform): LegalSection[] => [
       <ul>
         <li>Buyers pay before you ship: the money for every order is already in escrow when the order appears in your dashboard.</li>
         <li>
-          We release an order’s money to your Boli seller balance when it has been delivered and {RULES.disputeWindowHours} hours have passed
+          We release an order’s money to your Boli seller balance when it has been delivered and {R.disputeWindowHours} hours have passed
           without an open issue. An issue keeps the money in escrow until it is decided.
         </li>
         <li>
-          We pay your balance to your registered bank account. Payouts pause for {RULES.bankChangeHoldHours} hours after you change bank details,
+          We pay your balance to your registered bank account. Payouts pause for {R.bankChangeHoldHours} hours after you change bank details,
           and while your store is suspended.
         </li>
         <li>
@@ -140,12 +148,12 @@ const sections = (p: Platform): LegalSection[] => [
     body: (
       <ul>
         <li>
-          Ship every order within <strong>{RULES.shipWithinHours} hours of the show ending</strong>, to the address on the order only, and add the
+          Ship every order within <strong>{R.shipWithinHours} hours of the show ending</strong>, to the address on the order only, and add the
           courier and tracking number in the app.
         </li>
         <li>Pack one parcel per buyer per show, to the standards in the <Link to="/legal/shipping">Shipping &amp; Delivery Policy</Link>.</li>
         <li>
-          If you miss the deadline the buyer may cancel for a full refund, and orders still unshipped {RULES.autoRefundAfterHours} hours after it
+          If you miss the deadline the buyer may cancel for a full refund, and orders still unshipped {R.autoRefundAfterHours} hours after it
           are refunded automatically.
         </li>
         <li>You are responsible for the parcel until it is delivered.</li>
@@ -175,7 +183,7 @@ const sections = (p: Platform): LegalSection[] => [
             items, and for breaking these terms.
           </li>
           <li>
-            <strong>{RULES.strikesToSuspend} strikes in {RULES.strikeWindowDays} days suspend your store automatically.</strong>
+            <strong>{R.strikesToSuspend} strikes in {R.strikeWindowDays} days suspend your store automatically.</strong>
           </li>
           <li>
             We may suspend a store immediately for counterfeits, fraud, shill bidding, off-platform dealing, abuse, or when the law requires it.
@@ -234,7 +242,8 @@ const sections = (p: Platform): LegalSection[] => [
       </p>
     ),
   },
-];
+  ];
+};
 
 export function SellerTermsPage() {
   return <LegalPage title="Seller Terms" summary={summary} sections={sections} />;

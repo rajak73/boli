@@ -6,8 +6,9 @@ import { authMiddleware } from '../lib/auth.ts';
 import { handleLooksLikePhone } from '../lib/moderation.ts';
 import { tooMany } from '../lib/ratelimit.ts';
 import { camel, CATEGORY_IDS, conflict, HttpError, pgCode, uid } from '../lib/util.ts';
-import { buildExport, deleteAccount, EXPORTS_PER_DAY, exportWaitSeconds } from '../services/account.ts';
+import { buildExport, deleteAccount, EXPORTS_PER_DAY, startExport } from '../services/account.ts';
 import { isPushEndpoint, saveSubscription } from '../services/push.ts';
+import { recordAddressPhoneChange } from '../services/risk.ts';
 
 export const addressSchema = z.object({
   name: z.string().min(2).max(80),
@@ -84,12 +85,10 @@ export function meRoutes(ctx: Ctx) {
    */
   r.get('/export', auth.requiredAllowBanned, async (req, res) => {
     const user = req.user!;
-    if (ctx.config.rateLimit) {
-      const wait = await exportWaitSeconds(ctx.db, user.id);
-      if (wait > 0) throw tooMany(wait * 1000, `You can download your data ${EXPORTS_PER_DAY} times a day. Try again later.`);
-    }
+    // Checked and recorded in one locked transaction (parallel requests can't all pass the count).
+    const wait = await startExport(ctx, user.id, ctx.config.rateLimit);
+    if (wait > 0) throw tooMany(wait * 1000, `You can download your data ${EXPORTS_PER_DAY} times a day. Try again later.`);
     const data = await buildExport(ctx.db, user.id);
-    await ctx.audit(user.id, 'account.export', 'user', user.id, {});
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="boli-data-${data.profile.handle.replace(/[^a-z0-9_]/gi, '')}.json"`);
     res.setHeader('Cache-Control', 'no-store');
@@ -143,7 +142,17 @@ export function meRoutes(ctx: Ctx) {
     if (body.onboarded !== undefined) add('onboarded', body.onboarded);
     if (sets.length) {
       try {
-        await ctx.db.query(`UPDATE users SET ${sets.join(', ')} WHERE id = $1`, vals);
+        await ctx.db.tx(async (q) => {
+          if (body.address !== undefined) {
+            // Round 4 B4: the delivery phone isn't verified and the linked-account check compares it with sellers'
+            // numbers, so changing it is limited (services/risk.ts). The row lock makes parallel saves count in turn.
+            const { rows } = await q.query<{ phone: string | null }>(`SELECT address->>'phone' AS phone FROM users WHERE id = $1 FOR UPDATE`, [
+              req.user!.id,
+            ]);
+            await recordAddressPhoneChange(q, req.user!.id, rows[0]?.phone ?? null, body.address.phone);
+          }
+          await q.query(`UPDATE users SET ${sets.join(', ')} WHERE id = $1`, vals);
+        });
       } catch (err) {
         // Two people grabbing the same handle at once: the unique index decides.
         if (pgCode(err) === '23505') throw conflict('HANDLE_TAKEN', 'That handle is taken');

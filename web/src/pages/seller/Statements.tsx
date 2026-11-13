@@ -1,7 +1,7 @@
 // Printable seller monthly statement: /seller/statements?month=YYYY-MM (GET /api/seller/statements).
 // Orders whose escrow was released in that India-time month, with commission, GST on commission, TDS
 // (s.194-O) and the net payout, plus the "Tax invoice for platform services" for the commission.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { dateIst, DOC_PRINT_CSS, DocLabel, DocToolbar, inr, PlatformBlock } from '../../components/PrintDoc';
 import { ErrorState, PageSpinner, Select } from '../../components/ui';
@@ -79,15 +79,19 @@ export function SellerStatements() {
   const asked = params.get('month') ?? '';
   const month = months.includes(asked) ? asked : months[0];
   const [state, setState] = useState<Load>({ kind: 'loading' });
+  // Only the latest request may fill the page: on a slow network, switching months quickly must not let the
+  // answer for the month that was left arrive late and replace the one that was picked.
+  const latest = useRef(0);
 
   const load = useCallback(async () => {
+    const ticket = ++latest.current;
     setState({ kind: 'loading' });
     try {
       const s = await get<StatementData>(`/seller/statements?month=${encodeURIComponent(month)}`);
       if (!s || typeof s !== 'object' || !s.totals || !Array.isArray(s.orders)) throw new Error('This statement couldn’t be read. Please try again later.');
-      setState({ kind: 'ok', s });
+      if (ticket === latest.current) setState({ kind: 'ok', s });
     } catch (e) {
-      setState({ kind: 'error', error: e });
+      if (ticket === latest.current) setState({ kind: 'error', error: e });
     }
   }, [month]);
   useEffect(() => {
@@ -261,7 +265,7 @@ export function StatementDocument({ s, current }: { s: StatementData; current: b
       </div>
 
       {t.commissionPaise > 0 ? (
-        <TaxInvoice s={s} />
+        <TaxInvoice s={s} provisional={current} />
       ) : (
         <p className="mt-4 text-neutral-600">No platform fees were charged for {monthLabel(s.month)}, so there is no tax invoice for platform services.</p>
       )}
@@ -286,7 +290,13 @@ export function ratesOf(s: Pick<StatementData, 'rates'>): { gst: string; tds: st
   return { gst: pct(s.rates?.gstOnCommissionBps, '18%'), tds: pct(s.rates?.tdsBps, '0.1%') };
 }
 
-function TaxInvoice({ s }: { s: StatementData }) {
+/**
+ * The tax invoice for Boli's fees. For the month that is still running it is only a preview: its amounts change as
+ * more orders are released, so it carries no invoice date (that would be the month's last day, in the future) and
+ * says plainly that it isn't valid as a tax invoice yet. Two printouts with one invoice number and different amounts
+ * must never both look final.
+ */
+function TaxInvoice({ s, provisional = false }: { s: StatementData; provisional?: boolean }) {
   const t = s.totals;
   const { gst } = ratesOf(s);
   const lastDay = (() => {
@@ -294,8 +304,18 @@ function TaxInvoice({ s }: { s: StatementData }) {
     return new Date(Date.UTC(y, m, 0, 12)).toISOString();
   })();
   return (
-    <section aria-label="Tax invoice for platform services" className="boli-doc-keep mt-5 rounded border-2 border-black p-3">
-      <h3 className="text-[15px] font-black uppercase tracking-wide">Tax invoice for platform services</h3>
+    <section
+      aria-label="Tax invoice for platform services"
+      className={`boli-doc-keep mt-5 rounded border-2 p-3 ${provisional ? 'border-dashed border-amber-500' : 'border-black'}`}
+    >
+      <h3 className="text-[15px] font-black uppercase tracking-wide">
+        Tax invoice for platform services{provisional ? <span className="ml-2 align-middle text-[11px] text-amber-800">Provisional</span> : null}
+      </h3>
+      {provisional && (
+        <p className="mt-1 text-[11.5px] font-semibold text-amber-900">
+          Not valid as a tax invoice until {monthLabel(s.month)} ends: the amounts can still change. The final invoice is dated {dateIst(lastDay)}.
+        </p>
+      )}
       <div className="mt-2 grid gap-3 sm:grid-cols-3 print:grid-cols-3">
         <div className="min-w-0">
           <DocLabel>Supplier</DocLabel>
@@ -319,7 +339,7 @@ function TaxInvoice({ s }: { s: StatementData }) {
           <div>
             No. <span className="font-mono">{s.statementNumber}</span>
           </div>
-          <div>Date {dateIst(lastDay)}</div>
+          {provisional ? <div className="text-neutral-500">Date: after the month ends</div> : <div>Date {dateIst(lastDay)}</div>}
         </div>
       </div>
       <table className="mt-3 w-full border-collapse">

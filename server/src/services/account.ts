@@ -46,6 +46,21 @@ export const deletedHandle = (userId: string) => `deleted_${userId.replace(/-/g,
 
 // ---------------------------------------------------------------- export (contract 8)
 
+/**
+ * Starts an export: under the user's row lock, checks the daily limit (when `limit` is on) and records the export
+ * ('account.export' audit row) in the same transaction, so parallel requests are counted one after the other
+ * (round 4 review: they used to all read the count before any of them recorded, and all got through).
+ * Returns the seconds to wait (0 = go ahead, already recorded).
+ */
+export async function startExport(ctx: Ctx, userId: string, limit: boolean): Promise<number> {
+  return ctx.db.tx(async (q) => {
+    await q.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId]);
+    const wait = limit ? await exportWaitSeconds(q, userId) : 0;
+    if (wait === 0) await ctx.audit(userId, 'account.export', 'user', userId, {}, q);
+    return wait;
+  });
+}
+
 /** Seconds until the user may download another export (0 = now; at most EXPORTS_PER_DAY in 24 hours). */
 export async function exportWaitSeconds(q: Queryable, userId: string): Promise<number> {
   const { rows } = await q.query<{ n: number; oldest: Date | string | null }>(
@@ -404,12 +419,15 @@ export class AccountBusyError extends HttpError {
  */
 export async function deleteAccount(ctx: Ctx, userId: string): Promise<{ deleted: true }> {
   const out = await ctx.db.tx(async (q) => {
-    const { rows: users } = await q.query<{ id: string; phone: string; handle: string; deleted_at: string | null }>(
-      'SELECT id, phone, handle, deleted_at FROM users WHERE id = $1 FOR UPDATE',
+    const { rows: users } = await q.query<{ id: string; phone: string; handle: string; deleted_at: string | null; banned: boolean }>(
+      'SELECT id, phone, handle, deleted_at, banned FROM users WHERE id = $1 FOR UPDATE',
       [userId],
     );
     const u = users[0];
     if (!u || u.deleted_at) throw new HttpError(401, 'UNAUTHENTICATED', 'Please log in');
+    // Checked again under the lock (round 4 review): a ban that commits after the route's auth check must still stop
+    // the deletion, or the banned phone number would be freed for a fresh signup (ban evasion).
+    if (u.banned) throw new HttpError(403, 'BANNED', 'Your account is suspended');
     // Going live (and everything a live show starts) waits for this transaction; a show that went live before
     // the lock is seen as live.
     await q.query(`SELECT id FROM shows WHERE seller_id = $1 AND status IN ('scheduled', 'live') FOR UPDATE`, [userId]);

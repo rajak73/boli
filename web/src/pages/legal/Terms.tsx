@@ -1,9 +1,11 @@
 import { Link } from 'react-router';
 import type { Platform } from '../../lib/platform';
 import { GrievanceContact, LegalPage, operatorName, SupportContact, type LegalSection } from './LegalPage';
-import { RULES } from './rules';
+import { rulesOf } from './rules';
 
-const summary = (p: Platform) => (
+const summary = (p: Platform) => {
+  const R = rulesOf(p);
+  return (
   <>
     <p>
       Boli is a marketplace where independent sellers run live auctions of diecast models and trading cards. {operatorName(p)} runs the
@@ -11,12 +13,15 @@ const summary = (p: Platform) => (
     </p>
     <p>
       A bid is a promise to buy. The money for your bids is held in your Boli wallet, and a seller is paid only after your order is delivered
-      and the {RULES.disputeWindowHours}-hour issue window has passed. You must be 18 or older, and deals must stay on Boli.
+      and the {R.disputeWindowHours}-hour issue window has passed. You must be 18 or older, and deals must stay on Boli.
     </p>
   </>
-);
+  );
+};
 
-const sections = (p: Platform): LegalSection[] => [
+const sections = (p: Platform): LegalSection[] => {
+  const R = rulesOf(p);
+  return [
   {
     id: 'about',
     title: 'About Boli and these terms',
@@ -94,7 +99,7 @@ const sections = (p: Platform): LegalSection[] => [
           </li>
           <li>
             When the timer ends, the highest bid wins and a contract to buy is formed between the winner and the seller. A bid in the last{' '}
-            {RULES.antiSnipeSeconds} seconds puts the timer back to {RULES.antiSnipeSeconds} seconds, so everyone gets a fair chance to respond.
+            {R.antiSnipeSeconds} seconds puts the timer back to {R.antiSnipeSeconds} seconds, so everyone gets a fair chance to respond.
           </li>
           <li>
             With an auto-bid you set your maximum and Boli bids for you, one step at a time, only as far as needed to keep you in the lead. You are
@@ -130,12 +135,12 @@ const sections = (p: Platform): LegalSection[] => [
           </li>
           <li>
             When you win or buy, the held money moves into <strong>escrow</strong> for that order. The seller is paid from escrow only after the order
-            is delivered and the {RULES.disputeWindowHours}-hour issue window has passed without an open issue.
+            is delivered and the {R.disputeWindowHours}-hour issue window has passed without an open issue.
           </li>
           <li>
-            You can withdraw your available balance to a UPI ID in your name (minimum {RULES.minWithdrawal}, maximum {RULES.maxWithdrawal} per
+            You can withdraw your available balance to a UPI ID in your name (minimum {R.minWithdrawal}, maximum {R.maxWithdrawal} per
             request). Money you added in the last{' '}
-            {RULES.coolingDays} days can be spent on Boli straight away but can be withdrawn only after those {RULES.coolingDays} days. This stops
+            {R.coolingDays} days can be spent on Boli straight away but can be withdrawn only after those {R.coolingDays} days. This stops
             stolen cards and accounts being cashed out through Boli.
           </li>
           <li>
@@ -156,10 +161,10 @@ const sections = (p: Platform): LegalSection[] => [
           <strong>exposure limit</strong>: the total of your active bid holds and your orders that have not been delivered yet.
         </p>
         <ul>
-          <li>New accounts: {RULES.defaultBidLimit}.</li>
+          <li>New accounts: {R.defaultBidLimit}.</li>
           <li>
-            After {RULES.trustedAfterOrders} delivered orders of {RULES.trustedOrderMin} or more from at least two different sellers:{' '}
-            {RULES.trustedBidLimit}.
+            After {R.trustedAfterOrders} delivered orders of {R.trustedOrderMin} or more from at least two different sellers:{' '}
+            {R.trustedBidLimit}.
           </li>
           <li>We may set a higher or lower limit for an account based on its history, and we may lower it while we look into suspected misuse.</li>
         </ul>
@@ -226,9 +231,10 @@ const sections = (p: Platform): LegalSection[] => [
           protected. Open orders are completed or refunded under the <Link to="/legal/refunds">Refund &amp; Cancellation Policy</Link>.
         </p>
         <p>
-          You can close your account at any time from <strong>Me → Delete account</strong>, once you have no open orders, active bids, wallet
-          balance or pending withdrawals. Records that the law requires us to keep are retained as described in the{' '}
-          <Link to="/legal/privacy">Privacy Policy</Link>.
+          You can close your account at any time from <strong>Me → Delete account</strong>, once you have no open orders, open disputes, active
+          bids, wallet balance or pending withdrawals (and, if you sell, no unshipped orders, unpaid earnings or live show). A suspended account
+          can’t be deleted from the app; write to our <Link to="/contact">Grievance Officer</Link> instead. Records that the law requires us to
+          keep are retained as described in the <Link to="/legal/privacy">Privacy Policy</Link>.
         </p>
       </>
     ),
@@ -286,7 +292,8 @@ const sections = (p: Platform): LegalSection[] => [
       </p>
     ),
   },
-];
+  ];
+};
 
 export function TermsPage() {
   return <LegalPage title="Terms of Use" summary={summary} sections={sections} />;

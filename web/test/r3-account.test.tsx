@@ -373,7 +373,7 @@ describe('Me: delete account (DELETE /me)', () => {
     api.on('DELETE', '/me', (req) => (req.body?.confirm === 'DELETE' ? { deleted: true } : new Fail(400, 'VALIDATION', 'confirm: Required')));
     const router = mountMe();
     const sheet = await openSheet();
-    expect(sheet.textContent).toMatch(/kept without your name for 8 years/);
+    expect(sheet.textContent).toMatch(/kept for 8 years, as Indian tax law requires/); // round 4 (B7): says what stays and why
     const go = within(sheet).getByRole('button', { name: 'Delete my account' }) as HTMLButtonElement;
     expect(go.disabled).toBe(true);
     const input = within(sheet).getByLabelText('Type DELETE to confirm');
@@ -416,7 +416,8 @@ describe('Me: delete account (DELETE /me)', () => {
     expect(items[0].textContent).toMatch(/₹1,200 is still in your wallet\./);
     expect(within(items[0]).getByRole('link', { name: /Withdraw my balance/ }).getAttribute('href')).toBe('/wallet');
     expect(within(items[1]).getByRole('link', { name: /Ship my orders/ }).getAttribute('href')).toBe('/seller/orders');
-    expect(within(items[2]).queryByRole('link')).toBeNull(); // an unknown reason still shows, without a made-up link
+    // An unknown reason still shows; round 4 (B5): every reason has a fix-it link, here Contact support.
+    expect(within(items[2]).getByRole('link', { name: /Contact support/ }).getAttribute('href')).toBe('/contact');
     fireEvent.click(within(busy).getByRole('button', { name: 'Check again' }));
     await waitFor(() => expect(within(screen.getByRole('dialog', { name: 'Finish these first' })).getAllByRole('listitem')).toHaveLength(1));
     expect(tries).toBe(2);

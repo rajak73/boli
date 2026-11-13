@@ -29,33 +29,29 @@ export function thisMonth(now = new Date()) {
 }
 
 /**
- * Reads the statement totals (GET /seller/statements: { totals: { orders, grossPaise, commissionPaise,
- * gstPaise, tdsPaise, netPaise, refundedPaise, refundedOrdersPaise, payoutsPaise }, lines }), falling
- * back to summing the order lines.
+ * Reads the statement totals (GET /seller/statements, round-3 contract 6: totals { orderCount, itemsTotalPaise,
+ * shippingPaise, refundedPaise, commissionPaise, gstPaise, tdsPaise, sellerNetPaise } plus the two extras this card
+ * shows, refundedOrdersPaise and payoutsPaise). Without totals it sums the order lines. The round-2 key names
+ * (orders, grossPaise, netPaise, lines) are gone from the server (round 4, B3) and are no longer read.
  */
 export function statementTotals(data: unknown): StatementTotals {
   const d = (data ?? {}) as Record<string, any>;
-  const t = (d.totals ?? d.summary ?? {}) as Record<string, unknown>;
-  const lines: Record<string, unknown>[] = Array.isArray(d.lines) ? d.lines : Array.isArray(d.orders) ? d.orders : [];
-  const sum = (...keys: string[]) => lines.reduce((acc, o) => acc + num(...keys.map((k) => o[k])), 0);
-  const pick = (keys: string[], lineKeys: string[]) => {
-    const k = keys.find((x) => typeof t[x] === 'number');
-    return k ? num(t[k]) : sum(...lineKeys);
-  };
-  const payoutKey = ['payoutsPaise', 'payouts'].find((x) => typeof t[x] === 'number');
-  // Round 3 contract (orderCount, itemsTotalPaise, shippingPaise, sellerNetPaise) first; older key names as a fallback.
-  const has = (k: string) => typeof t[k] === 'number';
-  const grossNew = has('itemsTotalPaise') && has('shippingPaise') ? num(t.itemsTotalPaise) + num(t.shippingPaise) - num(t.refundedPaise) : null;
+  const t = (d.totals && typeof d.totals === 'object' ? d.totals : {}) as Record<string, unknown>;
+  const lines: Record<string, unknown>[] = Array.isArray(d.orders) ? d.orders.filter((o: unknown) => o && typeof o === 'object') : [];
+  const has = (k: string) => typeof t[k] === 'number' && Number.isFinite(t[k]);
+  /** The total, else the sum of that key over the order lines. */
+  const total = (k: string) => (has(k) ? num(t[k]) : lines.reduce((acc, o) => acc + num(o[k]), 0));
+  const refundedPaise = total('refundedPaise');
   return {
-    orders: has('orderCount') ? num(t.orderCount) : typeof t.orders === 'number' ? t.orders : lines.length,
-    gross: has('grossPaise') || grossNew === null ? pick(['grossPaise', 'gross', 'gmv'], ['grossPaise']) : grossNew,
+    orders: has('orderCount') ? num(t.orderCount) : lines.length,
+    gross: total('itemsTotalPaise') + total('shippingPaise') - refundedPaise,
     // Partial refunds on completed orders plus orders refunded in full during the month.
-    refunded: pick(['refundedPaise', 'refunded'], ['refundedPaise']) + num(t.refundedOrdersPaise),
-    commission: pick(['commissionPaise', 'commission'], ['commissionPaise']),
-    gst: pick(['gstPaise', 'gst'], ['gstPaise']),
-    tds: pick(['tdsPaise', 'tds'], ['tdsPaise']),
-    net: pick(['sellerNetPaise', 'netPaise', 'net', 'sellerNet'], ['sellerNetPaise', 'netPaise']),
-    payouts: payoutKey ? num(t[payoutKey]) : null,
+    refunded: refundedPaise + num(t.refundedOrdersPaise),
+    commission: total('commissionPaise'),
+    gst: total('gstPaise'),
+    tds: total('tdsPaise'),
+    net: total('sellerNetPaise'),
+    payouts: has('payoutsPaise') ? num(t.payoutsPaise) : null,
   };
 }
 

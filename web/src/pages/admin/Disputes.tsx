@@ -6,7 +6,7 @@ import { Badge, Button, Card, Empty, Field, Input, PageSpinner, Sheet, Tabs, Tex
 import { get, post } from '../../lib/api';
 import { rupees, timeAgo, when } from '../../lib/format';
 import { safeHref } from '../../lib/links';
-import { ErrorLine, shouldClose, useAdminAction } from './shared';
+import { ErrorLine, ReceiptLink, shouldClose, useAdminAction } from './shared';
 
 type Status = 'open' | 'refunded' | 'partially_refunded' | 'rejected';
 type Action = 'refund' | 'partial_refund' | 'reject';
@@ -109,6 +109,7 @@ function DisputeCard({ d, onResolve }: { d: AdminDispute; onResolve: () => void 
         <span className="shrink-0 font-bold">{rupees(d.totalPaise)}</span>
       </div>
       <div className="text-sm text-muted">@{d.buyerHandle} vs {d.storeName} · #{shortId(d.orderId)} · opened {timeAgo(d.createdAt)}</div>
+      <ReceiptLink orderId={d.orderId} />
       {facts.length > 0 && <div className="text-xs text-muted">{facts.join(' · ')}</div>}
       <p className="rounded-lg bg-panel-2 p-2 text-sm">“{d.details}”</p>
       {evidence.length > 0 && (

@@ -15,6 +15,7 @@ import { camel, HttpError, UUID_RE } from '../lib/util.ts';
 import { BidError } from '../services/auction.ts';
 import '../lib/validation.ts'; // plain-sentence zod messages in acks too (also installed by app.ts)
 import { showRoom, userRoom } from '../services/emitter.ts';
+import { recordLinkedAccountRefusal } from '../services/risk.ts';
 import { postChatMessage, postSystemMessage } from '../services/shows.ts';
 
 /** Socket.IO max message size; every v2 payload is tiny. */
@@ -41,6 +42,8 @@ interface SocketUser {
   id: string;
   handle: string;
   banned: boolean;
+  /** users.token_version the handshake saw: a "log out everywhere", ban or deletion since then bumps it. */
+  tokenVersion: number;
 }
 
 export type AckPayload = { ok: true; data?: unknown } | { ok: false; code: string; error: string; extra?: unknown };
@@ -201,7 +204,7 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
     if (!claims) return; // invalid or expired: connect as a guest
     const u = await loadAuthUser(ctx, claims.userId, claims.tokenVersion);
     if (!u) return; // unknown user or revoked token: guest
-    socket.data.user = { id: u.id, handle: u.handle, banned: u.banned } satisfies SocketUser;
+    socket.data.user = { id: u.id, handle: u.handle, banned: u.banned, tokenVersion: u.tokenVersion } satisfies SocketUser;
   };
   io.use((socket, next) => {
     // Never let this reject: socket.io ignores a middleware's promise, so a DB error here would crash the process.
@@ -221,8 +224,31 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
     const ip = clientIp(socket.request, opts.trustProxy);
     // The web app's localStorage device id (trust signal F); recorded on bids and in user_devices.
     const deviceId = parseDeviceId((socket.handshake.auth as { deviceId?: unknown } | undefined)?.deviceId);
+    /**
+     * Round 4 B6: the handshake read the user BEFORE this socket joined its user room. A deletion, ban or "log out
+     * everywhere" that committed in between ran its disconnectUser while the room was still empty, so this socket
+     * would keep the old identity. So the identity is checked again once the socket is in the room (anything that
+     * changes after that reaches it through the room), and privileged events wait for that check.
+     */
+    let verified = false;
+    let revoked = false;
+    let checking: Promise<void> | null = null;
+    const verify = (u: SocketUser) =>
+      (checking ??= (async () => {
+        const fresh = await loadAuthUser(ctx, u.id, u.tokenVersion);
+        if (!fresh || fresh.banned !== u.banned) {
+          revoked = true;
+          socket.disconnect(true); // the client reconnects with whatever its token is worth now
+          return;
+        }
+        verified = true;
+      })().catch((err) => {
+        checking = null; // a database hiccup: the next privileged event checks again
+        throw err;
+      }));
     if (user) {
       socket.join(userRoom(user.id));
+      verify(user).catch((err) => logError('socket', err, { socket: socket.id, user: user.id, during: 'identity re-check' }));
       if (ip) {
         // Shill signal: the admin console compares bidder IPs with the seller's last IP.
         ctx.db
@@ -268,10 +294,31 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
     );
     let strikes = 0;
 
-    const requireUser = (): SocketUser => {
+    /** The signed-in user, once the post-join re-check confirmed the identity is still valid (B6). */
+    const requireUser = async (): Promise<SocketUser> => {
       if (!user) throw new BidError('UNAUTHENTICATED', 'Log in to continue');
+      if (!verified) {
+        if (!revoked) await verify(user);
+        if (revoked) throw new BidError('UNAUTHENTICATED', 'Your session has ended. Log in again.');
+      }
       if (user.banned) throw new BidError('BANNED', 'Your account is suspended');
       return user;
+    };
+    /**
+     * Round 4 B4: a LINKED_ACCOUNT refusal is counted (risk_events) so repeated ones alert the admins. Recorded after
+     * the refused transaction, never holding up the reply.
+     */
+    const watchLinked = async <T>(userId: string, lotId: string, work: Promise<T>): Promise<T> => {
+      try {
+        return await work;
+      } catch (err) {
+        if (err instanceof BidError && err.code === 'LINKED_ACCOUNT') {
+          recordLinkedAccountRefusal(ctx, userId, lotId).catch((e) =>
+            logError('socket', e, { socket: socket.id, user: userId, during: 'linked-account refusal record' }),
+          );
+        }
+        throw err;
+      }
     };
     const requireOpen = () => {
       if (draining) throw new BidError('UPDATING', 'Boli is updating. Try again in a minute.');
@@ -400,14 +447,14 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
     });
 
     on('bid:place', schemas['bid:place'], async ({ lotId, amount, requestId }, reply) => {
-      const u = requireUser();
+      const u = await requireUser();
       requireOpen();
       const { p } = idempotent(`bid:${u.id}:${requestId}`, () => ctx.engine.placeBid(u.id, lotId, amount, { ...meta, requestId }));
-      reply({ ok: true, data: await p });
+      reply({ ok: true, data: await watchLinked(u.id, lotId, p) });
     });
 
     on('buynow:purchase', schemas['buynow:purchase'], async ({ lotId, qty, expectedPricePaise, requestId }, reply) => {
-      const u = requireUser();
+      const u = await requireUser();
       requireOpen();
       // The database makes Buy Now idempotent per (user, requestId), across restarts, deploys and purchases
       // that committed after a BUSY answer (purchase_requests); the engine answers a repeat with replay: true.
@@ -415,7 +462,7 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
       const { p, fresh } = idempotent(`buy:${u.id}:${requestId}`, () =>
         ctx.engine.buyNow(u.id, lotId, qty, expectedPricePaise, { ...meta, requestId }),
       );
-      const out = await p;
+      const out = await watchLinked(u.id, lotId, p);
       reply({ ok: true, data: out });
       // Announce after acking: a chat hiccup must never turn a completed purchase into an error.
       if (fresh && !out.replay) {
@@ -426,32 +473,41 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
     });
 
     on('autobid:set', schemas['autobid:set'], async ({ lotId, maxPaise }, reply) => {
-      const u = requireUser();
+      const u = await requireUser();
       requireOpen();
-      reply({ ok: true, data: { lotState: (await ctx.engine.setAutoBid(u.id, lotId, maxPaise, meta)) ?? null } });
+      reply({ ok: true, data: { lotState: (await watchLinked(u.id, lotId, ctx.engine.setAutoBid(u.id, lotId, maxPaise, meta))) ?? null } });
     });
 
     on('autobid:clear', schemas['autobid:clear'], async ({ lotId }, reply) => {
-      const u = requireUser();
+      const u = await requireUser();
       reply({ ok: true, data: { lotState: (await ctx.engine.clearAutoBid(u.id, lotId)) ?? null } });
     });
 
     on('chat:send', schemas['chat:send'], async ({ showId, text }, reply) => {
-      const u = requireUser();
+      const u = await requireUser();
       if (!joined.has(showId)) throw new BidError('NOT_JOINED', 'Join the show first');
       const now = Date.now();
       if (now - (lastChatAt.get(u.id) ?? 0) < ctx.config.rules.chatThrottleMs) throw new BidError('TOO_FAST', 'Slow down');
       lastChatAt.set(u.id, now);
-      // Re-read the ban flag on every message: a ban must silence an already-open socket at once.
-      const { rows } = await ctx.db.query<{ banned: boolean; muted: boolean }>(
-        `SELECT u.banned, EXISTS (SELECT 1 FROM show_mutes m WHERE m.show_id = $1 AND m.user_id = u.id) AS muted
+      // Re-read the account on every message: a ban must silence an already-open socket at once, and a deleted or
+      // logged-out-everywhere account must never post under its old handle (B6). The handle is refreshed too.
+      const { rows } = await ctx.db.query<{ banned: boolean; muted: boolean; handle: string; valid: boolean }>(
+        `SELECT u.banned, u.handle, (u.deleted_at IS NULL AND u.token_version = $3) AS valid,
+                EXISTS (SELECT 1 FROM show_mutes m WHERE m.show_id = $1 AND m.user_id = u.id) AS muted
          FROM users u WHERE u.id = $2`,
-        [showId, u.id],
+        [showId, u.id, u.tokenVersion],
       );
-      if (!rows[0] || rows[0].banned) {
+      if (!rows[0] || !rows[0].valid) {
+        revoked = true;
+        verified = false;
+        socket.disconnect(true);
+        throw new BidError('UNAUTHENTICATED', 'Your session has ended. Log in again.');
+      }
+      if (rows[0].banned) {
         u.banned = true;
         throw new BidError('BANNED', 'Your account is suspended');
       }
+      u.handle = rows[0].handle;
       if (rows[0].muted) throw new BidError('MUTED', 'The host has muted you in this show');
       const msg = await postChatMessage(ctx, showId, u, text);
       if (!msg) throw new BidError('EMPTY', 'Type a message');
@@ -460,8 +516,8 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
 
     // Live reactions (H): one per person per second, only in a show this socket has joined. Counted and
     // broadcast in aggregate ('reactions' {showId, counts}), so a hundred taps cost one event per 500 ms.
-    on('reaction', schemas.reaction, ({ showId, emoji }, reply) => {
-      if (user?.banned) throw new BidError('BANNED', 'Your account is suspended');
+    on('reaction', schemas.reaction, async ({ showId, emoji }, reply) => {
+      if (user) await requireUser(); // a guest may react; a signed-in socket only while its identity is valid (B6)
       if (!joined.has(showId)) throw new BidError('NOT_JOINED', 'Join the show first');
       const who = user ? `u:${user.id}` : `s:${socket.id}`;
       const now = Date.now();
