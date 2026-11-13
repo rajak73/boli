@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useToast } from '../components/toast';
 import { ApiError, get, tokenStore, UNAUTHORIZED_EVENT } from './api';
+import { safeInternalPath } from './links';
 import { disablePush } from './push';
 import { ensureSocketToken, reconnectSocket, SOCKET_REFUSED_EVENT, subscribe } from './socket';
 
@@ -196,14 +197,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!meRef.current) return;
         setUnread((u) => u + 1);
         const here = window.location.pathname;
+        // Server data: only in-app paths become a toast action.
+        const link = safeInternalPath(n.link);
         if (n.kind === 'won') {
           // In that show's live room the "You won!" moment is shown instead.
           if (n.showId ? inShowRoom(n.showId) : here.startsWith('/show/')) return;
-          toast({ text: n.title, tone: 'good', action: n.link ? { label: 'View order', to: n.link } : undefined });
+          toast({ text: n.title, tone: 'good', action: link ? { label: 'View order', to: link } : undefined });
           return;
         }
-        if (n.link && n.link === here) return; // already looking at it
-        toast({ text: n.title, tone: 'info', action: n.link ? { label: 'View', to: n.link } : undefined });
+        if (link && link === here) return; // already looking at it
+        toast({ text: n.title, tone: 'info', action: link ? { label: 'View', to: link } : undefined });
       }),
       subscribe('outbid', (o: { title: string; showId: string }) => {
         if (!meRef.current || inShowRoom(o.showId)) return; // the live room has its own outbid alert

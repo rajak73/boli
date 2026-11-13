@@ -11,7 +11,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useAuth } from '../lib/auth';
 import { friendlyError } from '../lib/api';
-import { disablePush, enablePush, pushKey, pushOffer, pushState, snoozePush, syncPushSubscription, type PushState } from '../lib/push';
+import { disablePush, enablePush, iosInstallOffer, isIos, isStandalone, pushKey, pushOffer, pushState, snoozePush, syncPushSubscription, type PushState } from '../lib/push';
 import { useToast } from './toast';
 import { Button, Sheet } from './ui';
 
@@ -34,6 +34,8 @@ export function PushPromptProvider({ children }: { children: ReactNode }) {
   const toast = useToast();
   const [reason, setReason] = useState<PushReason | null>(null);
   const [open, setOpen] = useState(false);
+  /** 'ios': Safari on iPhone/iPad, where push needs Boli on the Home Screen first. */
+  const [mode, setMode] = useState<'ask' | 'ios'>('ask');
   const [busy, setBusy] = useState(false);
   /** One sheet per page load at most, however many follows happen. */
   const askedThisVisit = useRef(false);
@@ -47,16 +49,19 @@ export function PushPromptProvider({ children }: { children: ReactNode }) {
   const offer = useCallback<Offer>(
     (r) => {
       if (!meId || askedThisVisit.current) return;
-      void pushOffer().then((kind) => {
-        if (!kind || askedThisVisit.current) return;
+      void (async () => {
+        const kind = await pushOffer();
+        const ios = !kind && (await iosInstallOffer());
+        if ((!kind && !ios) || askedThisVisit.current) return;
         askedThisVisit.current = true;
         if (kind === 'silent') {
           void enablePush().catch(() => undefined);
           return;
         }
+        setMode(ios ? 'ios' : 'ask');
         setReason(r ?? null);
         setOpen(true);
-      });
+      })();
     },
     [meId],
   );
@@ -84,28 +89,48 @@ export function PushPromptProvider({ children }: { children: ReactNode }) {
     <Ctx.Provider value={offer}>
       {children}
       <Sheet open={open} onClose={() => !busy && notNow()} title={headline(reason)}>
-        <div className="space-y-4">
-          <div className="flex items-start gap-3 rounded-xl bg-panel-2 p-3 text-sm">
-            <span className="text-2xl" aria-hidden="true">🔔</span>
-            <ul className="space-y-1 text-muted">
-              <li>Shows you follow going live, and 15 minutes before ones you set a reminder for</li>
-              <li>When you win, and when your order ships</li>
-              <li>When you’re outbid while you’re away from the app</li>
-            </ul>
+        {mode === 'ios' ? (
+          <div className="space-y-4">
+            <p className="text-sm text-muted">On iPhone and iPad, Boli can send notifications once it’s on your Home Screen:</p>
+            <ol className="list-decimal space-y-1.5 rounded-xl bg-panel-2 p-3 pl-8 text-sm">
+              <li>Tap the Share button in Safari’s toolbar.</li>
+              <li>Choose “Add to Home Screen”.</li>
+              <li>Open Boli from your Home Screen and turn on notifications in Me.</li>
+            </ol>
+            <Button size="lg" className="w-full" onClick={notNow}>Got it</Button>
           </div>
-          <p className="text-xs text-muted">Your browser asks next. You can turn them off any time in Me.</p>
-          <div className="flex flex-col gap-2">
-            <Button size="lg" className="w-full" loading={busy} onClick={turnOn}>Turn on notifications</Button>
-            <Button variant="ghost" className="w-full" disabled={busy} onClick={notNow}>Not now</Button>
+        ) : (
+          <div className="space-y-4">
+            <div className="flex items-start gap-3 rounded-xl bg-panel-2 p-3 text-sm">
+              <span className="text-2xl" aria-hidden="true">🔔</span>
+              <ul className="space-y-1 text-muted">
+                <li>Shows you follow going live, and 15 minutes before ones you set a reminder for</li>
+                <li>When you win, and when your order ships</li>
+                <li>When you’re outbid while you’re away from the app</li>
+              </ul>
+            </div>
+            <p className="text-xs text-muted">Your browser asks next. You can turn them off any time in Me.</p>
+            <div className="flex flex-col gap-2">
+              <Button size="lg" className="w-full" loading={busy} onClick={turnOn}>Turn on notifications</Button>
+              <Button variant="ghost" className="w-full" disabled={busy} onClick={notNow}>Not now</Button>
+            </div>
           </div>
-        </div>
+        )}
       </Sheet>
     </Ctx.Provider>
   );
 }
 
+/** Why push can't work in this browser, and what to do about it. */
+export function unsupportedHint(ios = isIos(), standalone = isStandalone()): string {
+  // iOS only allows web push for apps added to the Home Screen (iOS 16.4+).
+  if (ios && !standalone) return 'On iPhone or iPad: tap Share, then “Add to Home Screen”, and open Boli from there to turn on notifications.';
+  if (ios) return 'Update to iOS 16.4 or later to get notifications from Boli.';
+  return 'This browser can’t show notifications. Open Boli in Chrome, Edge or Firefox to get them.';
+}
+
 const STATE_HINT: Record<PushState, string> = {
-  unsupported: 'This browser can’t show notifications. On iPhone, add Boli to your Home Screen first.',
+  unsupported: '',
   disabled: '',
   denied: 'Blocked in your browser. Allow notifications for this site in its settings, then come back.',
   off: 'Live shows, wins, shipping and outbids, even when Boli is closed.',
@@ -117,16 +142,27 @@ export function PushToggle() {
   const toast = useToast();
   const [state, setState] = useState<PushState | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  busyRef.current = busy;
   useEffect(() => {
     let alive = true;
-    void (async () => {
+    const check = async () => {
       let s = await pushState();
       // Only worth explaining "can't on this browser" when the server could push at all.
       if (s === 'unsupported' && !(await pushKey())) s = 'disabled';
-      if (alive) setState(s);
-    })();
+      if (alive && !busyRef.current) setState(s);
+    };
+    void check();
+    // Permission can change in the browser's site settings while Boli stays open: re-read it on return.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void check();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
     return () => {
       alive = false;
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
     };
   }, []);
   if (state === null || state === 'disabled') return null;
@@ -158,7 +194,7 @@ export function PushToggle() {
       <span className="text-lg" aria-hidden="true">📲</span>
       <div className="min-w-0 flex-1">
         <div className="font-medium" id="push-toggle-label">Push notifications</div>
-        <div className="text-xs text-muted">{STATE_HINT[state]}</div>
+        <div className="text-xs text-muted">{state === 'unsupported' ? unsupportedHint() : STATE_HINT[state]}</div>
       </div>
       {canToggle && (
         <button
@@ -168,7 +204,7 @@ export function PushToggle() {
           aria-labelledby="push-toggle-label"
           disabled={busy}
           onClick={toggle}
-          className={`relative h-7 w-12 shrink-0 rounded-full transition disabled:opacity-50 ${on ? 'bg-good' : 'bg-white/15'}`}
+          className={`tap-44 relative h-7 w-12 shrink-0 rounded-full transition disabled:opacity-50 ${on ? 'bg-good' : 'bg-white/15'}`}
         >
           <span className={`absolute top-0.5 size-6 rounded-full bg-white shadow transition-all ${on ? 'left-[22px]' : 'left-0.5'}`} />
         </button>

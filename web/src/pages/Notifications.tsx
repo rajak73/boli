@@ -4,6 +4,8 @@ import { Empty, ErrorState, PageSpinner, TopBar } from '../components/ui';
 import { get, post } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { timeAgo } from '../lib/format';
+import { safeInternalPath } from '../lib/links';
+import { subscribe } from '../lib/socket';
 
 const ICON: Record<string, string> = {
   show_live: '🔴', won: '🏆', outbid: '⚡', shipped: '🚚', delivered: '📦', refund: '💸', dispute: '⚠️', payout_ready: '💰',
@@ -37,6 +39,23 @@ export function NotificationsPage() {
     load();
   }, [load]);
 
+  // New ones arrive while this page is open: show them here (and mark them read) instead of only bumping the
+  // badge. AuthProvider's own handler runs first, so the re-fetch's read-marking clears its +1.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const off = subscribe('notify', () => {
+      if (timer) return; // a burst becomes one re-fetch
+      timer = setTimeout(() => {
+        timer = null;
+        void load();
+      }, 300);
+    });
+    return () => {
+      off();
+      if (timer) clearTimeout(timer);
+    };
+  }, [load]);
+
   return (
     <div>
       <TopBar title="Notifications" back />
@@ -58,7 +77,7 @@ export function NotificationsPage() {
               </div>
             );
             // Only in-app links are followed.
-            const link = typeof n.link === 'string' && n.link.startsWith('/') && !n.link.startsWith('//') ? n.link : null;
+            const link = safeInternalPath(n.link);
             return <li key={n.id}>{link ? <Link to={link} className="block">{body}</Link> : body}</li>;
           })}
         </ul>

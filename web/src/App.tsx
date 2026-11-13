@@ -18,6 +18,7 @@ import { AddressPage } from './pages/AddressPage';
 import { NotificationsPage } from './pages/Notifications';
 import { SellerProfile } from './pages/SellerProfile';
 import { SearchPage } from './pages/Search';
+import { NotFoundPage } from './pages/NotFound';
 // Seller and admin screens load on demand so buyers download less.
 const SellerApply = lazy(() => import('./pages/seller/Apply').then((m) => ({ default: m.SellerApply })));
 const SellerDashboard = lazy(() => import('./pages/seller/Dashboard').then((m) => ({ default: m.SellerDashboard })));
@@ -119,7 +120,7 @@ function TabLayout() {
   );
   const sells = me?.sellerStatus === 'approved' || me?.sellerStatus === 'suspended';
   return (
-    <div className="mx-auto min-h-dvh max-w-2xl pb-20">
+    <div className="mx-auto min-h-dvh max-w-2xl pb-[calc(5rem+env(safe-area-inset-bottom))]">
       <Outlet />
       <nav aria-label="Main" data-noprint className="safe-bottom fixed inset-x-0 bottom-0 z-40 border-t border-line bg-ink/95 backdrop-blur">
         <div className="mx-auto flex max-w-2xl">
@@ -143,57 +144,65 @@ function ShowRoute() {
 export const routes: RouteObject[] = [
   {
     element: <Root />,
+    // Last resort (a provider itself failed): reload only.
     errorElement: <AppError />,
     children: [
-      { path: '/login', element: <Login /> },
-      { path: '/show/:id', element: <ShowRoute /> },
       {
-        element: <TabLayout />,
+        // A crash in one screen keeps the session, toasts and live connection, and can be retried in place.
+        errorElement: <AppError page />,
         children: [
-          { path: '/', element: <Home /> },
-          { path: '/search', element: <SearchPage /> },
-          { path: '/s/:id', element: <SellerProfile /> },
+          { path: '/login', element: <Login /> },
+          { path: '/show/:id', element: <ShowRoute /> },
           {
-            element: <RequireAuth />,
+            element: <TabLayout />,
             children: [
-              { path: '/orders', element: <OrdersPage /> },
-              { path: '/orders/:id', element: <OrderDetail /> },
-              { path: '/wallet', element: <WalletPage /> },
-              { path: '/me', element: <MePage /> },
-              { path: '/me/address', element: <AddressPage /> },
-              { path: '/notifications', element: <NotificationsPage /> },
-              { path: '/seller', element: <SellerDashboard /> },
-              { path: '/seller/apply', element: <SellerApply /> },
+              { path: '/', element: <Home /> },
+              { path: '/search', element: <SearchPage /> },
+              { path: '/s/:id', element: <SellerProfile /> },
+              // Unknown URLs: a real "not found" page (with the tab bar) instead of a silent jump to Home.
+              { path: '*', element: <NotFoundPage /> },
+              {
+                element: <RequireAuth />,
+                children: [
+                  { path: '/orders', element: <OrdersPage /> },
+                  { path: '/orders/:id', element: <OrderDetail /> },
+                  { path: '/wallet', element: <WalletPage /> },
+                  { path: '/me', element: <MePage /> },
+                  { path: '/me/address', element: <AddressPage /> },
+                  { path: '/notifications', element: <NotificationsPage /> },
+                  { path: '/seller', element: <SellerDashboard /> },
+                  { path: '/seller/apply', element: <SellerApply /> },
+                ],
+              },
+              {
+                element: <RequireAuth seller="approved" />,
+                children: [{ path: '/seller/shows/:id', element: <ShowEditor /> }],
+              },
+              {
+                element: <RequireAuth seller="fulfilment" />,
+                children: [{ path: '/seller/orders', element: <Fulfilment /> }],
+              },
             ],
           },
           {
-            element: <RequireAuth seller="approved" />,
-            children: [{ path: '/seller/shows/:id', element: <ShowEditor /> }],
+            element: <RequireAuth />,
+            children: [{ path: '/onboarding', element: <Onboarding /> }],
           },
           {
+            element: <RequireAuth seller="approved" />,
+            children: [{ path: '/seller/shows/:id/studio', element: <Studio /> }],
+          },
+          {
+            // Outside TabLayout so the slips print without the bottom navigation.
             element: <RequireAuth seller="fulfilment" />,
-            children: [{ path: '/seller/orders', element: <Fulfilment /> }],
+            children: [{ path: '/seller/orders/print', element: <PackingSlips /> }],
+          },
+          {
+            element: <RequireAuth admin />,
+            children: [{ path: '/admin', element: <AdminPage /> }],
           },
         ],
       },
-      {
-        element: <RequireAuth />,
-        children: [{ path: '/onboarding', element: <Onboarding /> }],
-      },
-      {
-        element: <RequireAuth seller="approved" />,
-        children: [{ path: '/seller/shows/:id/studio', element: <Studio /> }],
-      },
-      {
-        // Outside TabLayout so the slips print without the bottom navigation.
-        element: <RequireAuth seller="fulfilment" />,
-        children: [{ path: '/seller/orders/print', element: <PackingSlips /> }],
-      },
-      {
-        element: <RequireAuth admin />,
-        children: [{ path: '/admin', element: <AdminPage /> }],
-      },
-      { path: '*', element: <Navigate to="/" replace /> },
     ],
   },
 ];

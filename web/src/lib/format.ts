@@ -74,18 +74,37 @@ export const CATEGORIES = [
 export const catEmoji = (id?: string | null) => CATEGORIES.find((c) => c.id === id)?.emoji ?? '✨';
 export const catLabel = (id?: string | null) => CATEGORIES.find((c) => c.id === id)?.label ?? 'Collectibles';
 
-export function when(iso: string | Date) {
+// Times are India time everywhere (shows, ship-by, payouts): sellers and buyers must see the same clock.
+// A phone set to another zone still sees IST, with an "IST" label so the time isn't mistaken for local.
+const IST = 'Asia/Kolkata';
+const IST_OFFSET_MS = 330 * 60_000; // India has no daylight saving
+const istDay = (t: number) => Math.floor((t + IST_OFFSET_MS) / 86_400_000);
+/** The device clock already shows India time (Asia/Kolkata, Asia/Calcutta or any +5:30 zone). */
+const deviceOnIst = (at: Date) => at.getTimezoneOffset() === -330;
+
+/** "in 12 min" · "Today 9:00 pm" · "Tomorrow 7:30 pm" · "Sat, 14 Nov, 8:00 pm", in IST. "" for a bad date. */
+export function when(iso: string | Date | null | undefined) {
+  if (iso === null || iso === undefined || iso === '') return '';
   const d = new Date(iso);
-  const now = new Date();
-  const diffMin = Math.round((d.getTime() - now.getTime()) / 60000);
-  const time = d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+  const t = d.getTime();
+  if (!Number.isFinite(t)) return '';
+  const now = Date.now();
+  const tz = deviceOnIst(d) ? '' : ' IST';
+  const diffMin = Math.round((t - now) / 60000);
   if (diffMin > 0 && diffMin < 60) return `in ${diffMin} min`;
-  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const dd = Math.round((day(d) - day(now)) / 86_400_000);
+  const time = d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: IST }) + tz;
+  const dd = istDay(t) - istDay(now);
   if (dd === 0) return `Today ${time}`;
   if (dd === 1) return `Tomorrow ${time}`;
   if (dd === -1) return `Yesterday ${time}`;
-  return d.toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  return d.toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: IST }) + tz;
+}
+
+/** "12 Nov 2026, 9:05 pm" in IST (statements, packing slips, audit rows). */
+export function dateTimeIst(iso: string | Date | number = Date.now()) {
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return '';
+  return d.toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: IST }) + (deviceOnIst(d) ? '' : ' IST');
 }
 
 export function timeAgo(iso: string | Date) {

@@ -4,7 +4,7 @@
 // animations (the global reduced-motion rule stops them), and no state updates per frame.
 // Taps always float right away; at most one per second is sent (the server's limit), and my own sent
 // reactions are taken out of the next batches so they don't float twice.
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { REACTION_EMOJI, type ReactionBatch, type ReactionEmoji } from '../../lib/useLiveShow';
 
 export const SEND_EVERY_MS = 1000;
@@ -51,12 +51,17 @@ const STYLE = `
 .boli-float { animation: boli-float-up ${FLOAT_MS}ms ease-out both; }
 `;
 
-export function LiveReactions({
-  batch,
+/**
+ * Memoised, and fed by a subscription rather than a prop: reaction batches re-render only this layer, never the
+ * live room around it.
+ */
+export const LiveReactions = memo(function LiveReactions({
+  subscribe,
   onSend,
   canSend,
 }: {
-  batch: ReactionBatch | null;
+  /** Calls the listener for every reaction batch of this show; returns the unsubscribe function. */
+  subscribe: (fn: (b: ReactionBatch) => void) => () => void;
   /** Sends one reaction; false when it couldn't be sent (offline). */
   onSend: (emoji: ReactionEmoji) => boolean;
   /** Logged in and in the room; guests' taps only float on their own screen. */
@@ -91,10 +96,7 @@ export function LiveReactions({
     later(() => setFloats((cur) => cur.filter((f) => !ids.has(f.id))), FLOAT_MS + 600);
   }, []);
 
-  useEffect(() => {
-    if (!batch) return;
-    spawn(floatsForBatch(batch.counts, mine.current));
-  }, [batch?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => subscribe((b) => spawn(floatsForBatch(b.counts, mine.current))), [subscribe, spawn]);
 
   const armIdle = () => {
     if (idle.current) clearTimeout(idle.current);
@@ -140,7 +142,7 @@ export function LiveReactions({
         {open && (
           <div role="group" aria-label="Reactions" className="animate-pop flex items-center gap-0.5 rounded-full bg-black/60 px-1 py-0.5 backdrop-blur">
             {REACTION_EMOJI.map((e) => (
-              <button key={e} type="button" onClick={() => tap(e)} className="flex size-9 items-center justify-center rounded-full text-xl active:scale-90" aria-label={`React ${e}`}>
+              <button key={e} type="button" onClick={() => tap(e)} className="flex size-11 items-center justify-center rounded-full text-xl active:scale-90" aria-label={`React ${e}`}>
                 {e}
               </button>
             ))}
@@ -157,11 +159,11 @@ export function LiveReactions({
           }}
           aria-expanded={open}
           aria-label={open ? 'Close reactions' : 'Send a reaction'}
-          className="flex size-10 items-center justify-center rounded-full bg-black/50 text-xl backdrop-blur active:scale-95"
+          className="flex size-11 items-center justify-center rounded-full bg-black/50 text-xl backdrop-blur active:scale-95"
         >
           {open ? '✕' : '🔥'}
         </button>
       </div>
     </div>
   );
-}
+});

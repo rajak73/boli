@@ -51,6 +51,21 @@ export function pushSupported(): boolean {
   );
 }
 
+/** iPhone / iPad (iPadOS reports itself as a Mac with a touch screen). */
+export function isIos(nav: Pick<Navigator, 'userAgent' | 'platform' | 'maxTouchPoints'> = navigator): boolean {
+  return /iPad|iPhone|iPod/.test(nav.userAgent) || (nav.platform === 'MacIntel' && (nav.maxTouchPoints ?? 0) > 1);
+}
+
+/** Opened from the Home Screen as an installed app (the only way iOS allows web push). */
+export function isStandalone(): boolean {
+  try {
+    if (window.matchMedia?.('(display-mode: standalone)').matches) return true;
+  } catch {
+    /* old browsers */
+  }
+  return (navigator as Navigator & { standalone?: boolean }).standalone === true;
+}
+
 /** The service worker is only allowed on https (and localhost for development). */
 export function canRegisterServiceWorker(loc: Pick<Location, 'protocol' | 'hostname'> = window.location): boolean {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return false;
@@ -208,6 +223,16 @@ export async function syncPushSubscription(): Promise<void> {
   if (!(await pushKey())) return;
   const sub = await currentSubscription();
   if (sub) await post('/me/push-subscriptions', subscriptionBody(sub)).catch(() => undefined);
+}
+
+/**
+ * iPhone/iPad Safari can't push until Boli is added to the Home Screen. After a "Remind me"/"Follow", should we
+ * explain that step? Same rules as pushOffer: the server has push, no opt-out, no recent "Not now".
+ */
+export async function iosInstallOffer(now = Date.now()): Promise<boolean> {
+  if (pushSupported() || typeof navigator === 'undefined' || !isIos() || isStandalone() || optedOut()) return false;
+  if (now < snoozedUntil()) return false;
+  return !!(await pushKey());
 }
 
 /**

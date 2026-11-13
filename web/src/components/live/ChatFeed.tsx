@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
 import type { ChatMsg } from '../../lib/useLiveShow';
 
 const NEAR_BOTTOM_PX = 48;
@@ -14,7 +14,7 @@ const SHOWN = 40;
  * stays put. If a row above still has to go (the room's own history cap), the box is scrolled back
  * by the distance the row they were reading moved.
  */
-export function ChatFeed({ messages, meId }: { messages: ChatMsg[]; meId?: string }) {
+export const ChatFeed = memo(function ChatFeed({ messages, meId }: { messages: ChatMsg[]; meId?: string }) {
   const box = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const [unseen, setUnseen] = useState(0);
@@ -91,10 +91,10 @@ export function ChatFeed({ messages, meId }: { messages: ChatMsg[]; meId?: strin
         role="log"
         aria-label="Chat"
         aria-live="off"
-        className="no-scrollbar max-h-28 space-y-1 overflow-y-auto [overflow-anchor:none] [mask-image:linear-gradient(to_bottom,transparent,black_30%)] min-[400px]:max-h-36"
+        className="no-scrollbar max-h-28 space-y-1 overflow-y-auto overflow-x-hidden [overflow-anchor:none] [mask-image:linear-gradient(to_bottom,transparent,black_30%)] min-[400px]:max-h-36"
       >
         {shown.map((m) => (
-          <div key={m.id} data-msg={m.id} className="animate-chat-in text-sm leading-snug [text-shadow:0_1px_2px_rgb(0_0_0/0.8)]">
+          <div key={m.id} data-msg={m.id} className="animate-chat-in text-sm leading-snug [overflow-wrap:anywhere] [text-shadow:0_1px_2px_rgb(0_0_0/0.8)]">
             {m.system ? (
               <span className="font-semibold text-gold">{m.text}</span>
             ) : (
@@ -116,4 +116,4 @@ export function ChatFeed({ messages, meId }: { messages: ChatMsg[]; meId?: strin
       )}
     </div>
   );
-}
+});

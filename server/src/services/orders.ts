@@ -10,7 +10,7 @@ import { settleOrder, type Settlement } from '../lib/money.ts';
 import { badRequest, HttpError, notFound, rupees, uid } from '../lib/util.ts';
 import type { Emitter } from './emitter.ts';
 import { acct, balance, postTxn } from './ledger.ts';
-import { createNotification, notify, pushNotifications, type PendingNotification } from './notifications.ts';
+import { createNotification, pushNotifications, type PendingNotification } from './notifications.ts';
 
 export type OrderStatus = 'paid' | 'packed' | 'shipped' | 'delivered' | 'disputed' | 'completed' | 'refunded';
 export type RefundBy = 'admin' | 'seller' | 'buyer' | 'system';
@@ -191,13 +191,17 @@ async function assertEscrow(q: Queryable, o: OrderRow) {
   }
 }
 
-/** Releases escrow: seller gets net, platform keeps commission + GST, TDS is set aside. Settles what is left after refunds. */
+/**
+ * Releases escrow: seller gets net, platform keeps commission + GST, TDS is set aside. Settles what is left after
+ * refunds. The seller's "released" notification is written here and returned in `pending`: push it (with
+ * pushNotifications) AFTER the transaction commits, so a rolled-back release never tells anyone anything.
+ */
 export async function completeOrder(
   q: Queryable,
-  emit: Emitter,
+  _emit: Emitter,
   config: AppConfig,
   orderId: string,
-): Promise<Settlement & { gross: number }> {
+): Promise<Settlement & { gross: number; pending: PendingNotification[] }> {
   const o = await getOrderForUpdate(q, orderId);
   if (o.status !== 'delivered') throw stateChanged(o.status);
   await assertEscrow(q, o);
@@ -221,13 +225,15 @@ export async function completeOrder(
     tds_paise: s.tds,
     seller_net_paise: s.sellerNet,
   });
-  await notify(q, emit, o.seller_id, {
-    kind: 'payout_ready',
-    title: `${rupees(s.sellerNet)} released to your earnings`,
-    body: `Order ${o.id.slice(0, 8)} completed`,
-    link: '/seller',
-  });
-  return s;
+  const pending = [
+    await createNotification(q, o.seller_id, {
+      kind: 'payout_ready',
+      title: `${rupees(s.sellerNet)} released to your earnings`,
+      body: `Order ${o.id.slice(0, 8)} completed`,
+      link: '/seller',
+    }),
+  ];
+  return { ...s, pending };
 }
 
 export interface RefundOpts {
@@ -438,24 +444,31 @@ export async function isPayoutHeld(q: Queryable, sellerId: string): Promise<bool
   return rows[0].held;
 }
 
+/**
+ * shipped -> delivered. When someone other than the buyer marks it, the buyer's notification is written here and
+ * returned in `pending`: push it AFTER the transaction commits (pushNotifications).
+ */
 export async function markDelivered(
   q: Queryable,
-  emit: Emitter,
+  _emit: Emitter,
   orderId: string,
   by: 'buyer' | 'courier' | 'admin' | 'system',
-): Promise<OrderRow> {
+): Promise<{ order: OrderRow; pending: PendingNotification[] }> {
   const o = await getOrderForUpdate(q, orderId);
   if (o.status !== 'shipped') throw stateChanged(o.status);
-  const updated = await transitionOrder(q, o.id, ['shipped'], 'delivered', { delivered_at: 'now()' });
+  const order = await transitionOrder(q, o.id, ['shipped'], 'delivered', { delivered_at: 'now()' });
+  const pending: PendingNotification[] = [];
   if (by !== 'buyer') {
-    await notify(q, emit, o.buyer_id, {
-      kind: 'delivered',
-      title: 'Your order was delivered',
-      body: 'Something wrong? You can raise an issue within 48 hours.',
-      link: `/orders/${o.id}`,
-    });
+    pending.push(
+      await createNotification(q, o.buyer_id, {
+        kind: 'delivered',
+        title: 'Your order was delivered',
+        body: 'Something wrong? You can raise an issue within 48 hours.',
+        link: `/orders/${o.id}`,
+      }),
+    );
   }
-  return updated;
+  return { order, pending };
 }
 
 export async function addStrike(q: Queryable, userId: string, reason: string, refId?: string) {

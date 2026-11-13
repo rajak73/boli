@@ -37,6 +37,21 @@ import { securityHeaders, serveWebApp } from './web.ts';
 /** Session-level advisory lock: exactly one process may run live auctions against a database. */
 const ENGINE_LOCK = 424242;
 
+/**
+ * HTTP status of an engine error raised through a REST route (the seller's start / start-next / undo-start).
+ * Same codes and bodies as before; only the status says what kind of refusal it is, like every HttpError:
+ * 404 unknown lot, 403 someone else's lot, 409 the lot's state moved on. Everything else stays 400.
+ */
+const BID_ERROR_STATUS: Record<string, number> = {
+  NOT_FOUND: 404,
+  FORBIDDEN: 403,
+  HAS_BIDS: 409,
+  LOT_ACTIVE: 409,
+  BAD_STATE: 409,
+  STATE_CHANGED: 409,
+  NOT_LIVE: 409,
+};
+
 export interface BuildAppOptions {
   /** Use this database instead of opening one from the config (the caller closes it). */
   db?: Db;
@@ -288,7 +303,9 @@ export async function buildApp(overrides: Partial<AppConfig> = {}, opts: BuildAp
       if (err.status === 429 && typeof retry === 'number') res.setHeader('Retry-After', String(retry));
       return res.status(err.status).json({ code: err.code, error: err.message, ...err.extra });
     }
-    if (err instanceof BidError) return res.status(400).json({ code: err.code, error: err.message, ...err.extra });
+    if (err instanceof BidError) {
+      return res.status(BID_ERROR_STATUS[err.code] ?? 400).json({ code: err.code, error: err.message, ...err.extra });
+    }
     const status = (err as { status?: number })?.status;
     if (status === 413) return res.status(413).json({ code: 'TOO_LARGE', error: 'That is too large to upload' });
     if (status && status >= 400 && status < 500) return res.status(status).json({ code: 'BAD_REQUEST', error: 'Bad request' });
@@ -299,17 +316,19 @@ export async function buildApp(overrides: Partial<AppConfig> = {}, opts: BuildAp
 
   const rt = attachRealtime(io, ctx, { trustProxy: app.get('trust proxy fn') });
   realtime = rt;
-  const stopJobs = opts.startJobs === false ? () => undefined : startJobs(ctx);
+  const stopJobs = opts.startJobs === false ? async () => undefined : startJobs(ctx);
 
   let closing: Promise<void> | null = null;
   const close = () =>
     (closing ??= (async () => {
       draining = true;
       rt.drain();
-      stopJobs();
+      // No new job run starts; one already running (refunds, escrow releases...) finishes before the DB closes.
+      const jobsDone = stopJobs().catch((err: unknown) => console.error('[shutdown] jobs', err));
       limiter.stop();
       // Wind down live lots (settle or cancel and release holds) before connections go away.
       await engine.shutdown().catch((err: unknown) => console.error('[shutdown] engine', err));
+      await withTimeout(jobsDone, 15_000).catch(() => console.error('[shutdown] a background job run did not finish in time'));
       // Let pushes already on their way (e.g. "You won" from the lots just settled) finish, briefly.
       await withTimeout(push.idle(), 3_000).catch(() => undefined);
       push.stop();

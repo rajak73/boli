@@ -89,7 +89,7 @@ export function SellerDashboard() {
   if (me.status === 'suspended') {
     return (
       <div>
-        <TopBar title={me.storeName} back />
+        <TopBar title={me.storeName} pageTitle="Seller dashboard" back />
         <div className="space-y-4 p-4">
           <Card className="space-y-2 border-bad/50 p-4">
             <div className="font-bold text-bad">⛔ Store suspended</div>
@@ -115,7 +115,7 @@ export function SellerDashboard() {
   const escrowNet = typeof me.inEscrowNet === 'number' ? me.inEscrowNet : null;
   return (
     <div>
-      <TopBar title={me.storeName} right={<Button size="sm" onClick={() => setCreateOpen(true)}>+ New show</Button>} />
+      <TopBar title={me.storeName} pageTitle="Seller dashboard" right={<Button size="sm" onClick={() => setCreateOpen(true)}>+ New show</Button>} />
       <div className="space-y-5 p-4">
         {me.founding && <div className="rounded-xl bg-brand-soft px-3 py-2 text-sm">⭐ Founding seller · {me.commissionBps / 100}% commission</div>}
         {me.liveBlockedUntil && new Date(me.liveBlockedUntil).getTime() > Date.now() && (

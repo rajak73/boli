@@ -62,7 +62,7 @@ export function SaveLotButton({
       onClick={toggle}
       aria-pressed={on}
       aria-label={on ? `Remove ${title ?? 'item'} from saved` : `Save ${title ?? 'item'}`}
-      className={`flex size-9 shrink-0 items-center justify-center rounded-full transition active:scale-95 ${on ? 'text-gold' : 'text-white/80'} ${className}`}
+      className={`tap-44 relative flex size-9 shrink-0 items-center justify-center rounded-full transition active:scale-95 ${on ? 'text-gold' : 'text-white/80'} ${className}`}
     >
       <BookmarkIcon filled={on} />
     </button>

@@ -16,6 +16,19 @@ function safePath(u) {
   return u;
 }
 
+/** Push kinds that the open app also announces itself (auth.tsx notify toasts, the live room). */
+const IN_APP_KINDS = new Set(['won', 'shipped', 'show_live']);
+
+/** A Boli window that is visible and focused right now, if any. */
+async function focusedWindow() {
+  try {
+    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    return wins.find((c) => c.focused && c.visibilityState === 'visible') || null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function parsePayload(data) {
   if (!data) return {};
   try {
@@ -52,7 +65,16 @@ self.addEventListener('push', (event) => {
     options.tag = p.tag.slice(0, 64);
     options.renotify = true;
   }
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil(
+    (async () => {
+      // Someone looking at Boli right now already gets these in the app (a toast, or the live room's "You won!"):
+      // don't add an OS alert on top. Chrome allows skipping showNotification while a window is focused.
+      // Outbid pushes are sent only when the socket is down, and the 15-minute reminder has no in-app twin, so
+      // those always show.
+      if (IN_APP_KINDS.has(p.kind) && (await focusedWindow())) return;
+      await self.registration.showNotification(title, options);
+    })(),
+  );
 });
 
 self.addEventListener('notificationclick', (event) => {

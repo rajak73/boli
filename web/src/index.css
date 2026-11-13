@@ -67,6 +67,18 @@ textarea {
   padding-top: env(safe-area-inset-top);
 }
 
+/* Small icon buttons keep their look but get a 44×44 px touch area (WCAG 2.5.5, Apple HIG).
+   The element must be positioned (relative/absolute) for the area to centre on it. */
+.tap-44::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(100%, 44px);
+  height: max(100%, 44px);
+  transform: translate(-50%, -50%);
+}
+
 @keyframes pop {
   0% { transform: scale(0.6); opacity: 0; }
   60% { transform: scale(1.08); opacity: 1; }

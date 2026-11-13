@@ -53,7 +53,7 @@ export function UpNextCard({
               onClick={onGuestSave}
               aria-label={`Save ${lot.title}`}
               aria-pressed={false}
-              className="flex size-9 shrink-0 items-center justify-center rounded-full text-white/80 active:scale-95"
+              className="tap-44 relative flex size-9 shrink-0 items-center justify-center rounded-full text-white/80 active:scale-95"
             >
               <BookmarkIcon filled={false} />
             </button>

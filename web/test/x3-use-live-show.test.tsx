@@ -71,15 +71,28 @@ describe('useLiveShow, wave 2', () => {
   });
 
   it('reactions: batches for this show only, cleaned; sending needs the room and never queues offline (H)', async () => {
-    const { result } = renderHook(() => useLiveShow(SHOW));
+    // Review round 2: batches go to subscribers, not into state, so they never re-render the room.
+    let renders = 0;
+    const { result } = renderHook(() => {
+      renders += 1;
+      return useLiveShow(SHOW);
+    });
     await waitFor(() => expect(result.current.connected).toBe(true));
+    const got: unknown[] = [];
+    const off = result.current.onReactions((b) => got.push(b));
+    const before = renders;
 
     act(() => sock().fire('reactions', { showId: 'another-show', counts: { '🔥': 4 } }));
-    expect(result.current.reactions).toBeNull();
+    expect(got).toEqual([]);
     act(() => sock().fire('reactions', { showId: SHOW, counts: { '🔥': 4, '💩': 2 } }));
-    expect(result.current.reactions).toEqual({ seq: 1, counts: { '🔥': 4 } });
+    expect(got).toEqual([{ seq: 1, counts: { '🔥': 4 } }]);
     act(() => sock().fire('reactions', { showId: SHOW, counts: { '🔥': 4 } }));
-    expect(result.current.reactions?.seq).toBe(2); // same content is still a new batch
+    expect(got).toHaveLength(2); // same content is still a new batch
+    expect((got[1] as { seq: number }).seq).toBe(2);
+    expect(renders).toBe(before); // no re-render of whoever holds the live show
+    off();
+    act(() => sock().fire('reactions', { showId: SHOW, counts: { '👏': 1 } }));
+    expect(got).toHaveLength(2);
 
     expect(result.current.sendReaction('👏')).toBe(true);
     expect(sock().of('reaction')).toEqual([{ showId: SHOW, emoji: '👏' }]);

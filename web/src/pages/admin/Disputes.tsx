@@ -5,6 +5,7 @@ import { shortId } from '../../components/seller/types';
 import { Badge, Button, Card, Empty, Field, Input, PageSpinner, Sheet, Tabs, Textarea } from '../../components/ui';
 import { get, post } from '../../lib/api';
 import { rupees, timeAgo, when } from '../../lib/format';
+import { safeHref } from '../../lib/links';
 import { ErrorLine, shouldClose, useAdminAction } from './shared';
 
 type Status = 'open' | 'refunded' | 'partially_refunded' | 'rejected';
@@ -46,7 +47,9 @@ export const isPartialRefund = (d: AdminDispute) =>
   d.status === 'refunded' && (d.orderStatus ? d.orderStatus !== 'refunded' : (d.refundPaise ?? 0) < d.totalPaise);
 const inTab = (s: Status, d: AdminDispute) =>
   s === 'partially_refunded' ? isPartialRefund(d) : s === 'refunded' ? d.status === 'refunded' && !isPartialRefund(d) : d.status === s;
-const evidenceOf = (d: AdminDispute) => [...(d.evidenceUrls ?? []), ...(d.evidenceUrl ? [d.evidenceUrl] : [])].filter((u, i, a) => a.indexOf(u) === i);
+/** Evidence photo links, de-duplicated; anything that isn't an in-app path or an https URL is dropped. */
+const evidenceOf = (d: AdminDispute) =>
+  [...(d.evidenceUrls ?? []), ...(d.evidenceUrl ? [d.evidenceUrl] : [])].flatMap((u) => safeHref(u) ?? []).filter((u, i, a) => a.indexOf(u) === i);
 
 export function Disputes() {
   const [status, setStatus] = useState<Status>('open');

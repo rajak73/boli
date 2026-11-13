@@ -197,9 +197,16 @@ export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter }) {
     });
   });
 
-  /** Log out everywhere: every token issued so far stops working and open sockets are dropped. */
+  /**
+   * Log out everywhere: every token issued so far stops working, open sockets are dropped and browser push is
+   * switched off on every device (a lost or shared phone must not keep showing "You won…" and order links
+   * on its lock screen). The device that is still in use subscribes again after its next login.
+   */
   r.post('/logout-all', auth.requiredAllowBanned, async (req, res) => {
-    await ctx.db.query('UPDATE users SET token_version = token_version + 1 WHERE id = $1', [req.user!.id]);
+    await ctx.db.tx(async (q) => {
+      await q.query('UPDATE users SET token_version = token_version + 1 WHERE id = $1', [req.user!.id]);
+      await q.query('DELETE FROM push_subscriptions WHERE user_id = $1', [req.user!.id]);
+    });
     ctx.disconnectUser(req.user!.id);
     res.json({ ok: true });
   });

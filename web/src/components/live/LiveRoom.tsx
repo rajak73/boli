@@ -5,6 +5,7 @@ import { ApiError, del, friendlyError, post, tokenStore } from '../../lib/api';
 import { useAuth, type Me } from '../../lib/auth';
 import { plural, rating, rupees } from '../../lib/format';
 import { isUnknownOutcome, subscribe } from '../../lib/socket';
+import { usePageTitle } from '../../lib/title';
 import type { LiveShow, LotState } from '../../lib/useLiveShow';
 import { Countdown, timeLeft } from '../Countdown';
 import { LazyVideoStage as VideoStage } from '../LazyVideoStage';
@@ -93,6 +94,7 @@ export function LiveRoom({
   const lot = live.activeLot;
   const lots = show.lots;
   const isHost = !!me && me.id === show.sellerId;
+  usePageTitle(`🔴 Live: ${show.title}`);
 
   const [bidding, setBidding] = useState(false);
   const [customFor, setCustomFor] = useState<string | null>(null);
@@ -225,6 +227,16 @@ export function LiveRoom({
         case 'SOLD_OUT':
           toast({ text: err.message || 'Sold out', tone: 'info' });
           reload();
+          return;
+        case 'STATE_CHANGED':
+          // The server says "Refresh and try again": refresh for them.
+          toast({ text: 'This item just changed. Check it and try again.', tone: 'info' });
+          reload();
+          return;
+        case 'NOT_JOINED':
+        case 'LEFT':
+          // "Join the show first" means nothing to a viewer: the room re-joins by itself on reconnect.
+          toast({ text: 'Reconnecting to the show… try again in a moment.', tone: 'info' });
           return;
         case 'TOO_FAST':
         case 'RATE_LIMITED':
@@ -652,7 +664,7 @@ export function LiveRoom({
       {/* top: header and notices, stacked so they never overlap */}
       <div className="absolute inset-x-0 top-0 z-10 space-y-2 px-3 pt-[max(env(safe-area-inset-top),0.75rem)]">
         <div className="flex items-center gap-2">
-          <button type="button" onClick={goBack} className="flex size-9 shrink-0 items-center justify-center rounded-full bg-black/40 backdrop-blur" aria-label="Back">
+          <button type="button" onClick={goBack} className="tap-44 relative flex size-9 shrink-0 items-center justify-center rounded-full bg-black/40 backdrop-blur" aria-label="Back">
             ←
           </button>
           <Link to={`/s/${show.sellerId}`} className="flex min-w-0 items-center gap-2 rounded-full bg-black/40 py-1 pl-1 pr-3 backdrop-blur">
@@ -668,7 +680,7 @@ export function LiveRoom({
               onClick={toggleFollow}
               disabled={followBusy}
               aria-pressed={following}
-              className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-bold disabled:opacity-60 ${following ? 'bg-white/15' : 'bg-brand-strong'}`}
+              className={`tap-44 relative shrink-0 rounded-full px-3 py-1.5 text-xs font-bold disabled:opacity-60 ${following ? 'bg-white/15' : 'bg-brand-strong'}`}
             >
               {following ? 'Following' : 'Follow'}
             </button>
@@ -685,7 +697,7 @@ export function LiveRoom({
                 onClick={() => setMenuOpen(true)}
                 aria-label="More options"
                 aria-haspopup="dialog"
-                className="flex size-9 shrink-0 items-center justify-center rounded-full bg-black/40 text-lg font-black leading-none backdrop-blur"
+                className="tap-44 relative flex size-9 shrink-0 items-center justify-center rounded-full bg-black/40 text-lg font-black leading-none backdrop-blur"
               >
                 ⋯
               </button>
@@ -698,7 +710,7 @@ export function LiveRoom({
           </div>
         )}
         {live.pinned && (
-          <div className="rounded-xl bg-black/50 px-3 py-2 text-sm backdrop-blur">
+          <div className="rounded-xl bg-black/50 px-3 py-2 text-sm backdrop-blur [overflow-wrap:anywhere]">
             <span aria-hidden="true">📌 </span>
             <span className="sr-only">Pinned by the seller: </span>
             {live.pinned}
@@ -708,7 +720,7 @@ export function LiveRoom({
 
       {/* bottom stack */}
       <div className="safe-bottom absolute inset-x-0 bottom-0 z-10 space-y-2 px-3">
-        <LiveReactions batch={live.reactions} onSend={live.sendReaction} canSend={!!me && live.connected} />
+        <LiveReactions subscribe={live.onReactions} onSend={live.sendReaction} canSend={!!me && live.connected} />
         {banner && (
           <div className="animate-pop mx-auto w-fit max-w-full truncate rounded-full bg-white px-4 py-2 text-sm font-black text-black" aria-hidden="true">
             {banner}
@@ -1099,13 +1111,13 @@ function LotCard({
             <button
               type="button"
               onClick={onAutoBid}
-              className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${maxBeaten ? 'bg-bad/20 text-bad' : 'bg-gold/15 text-gold'}`}
+              className={`tap-44 relative shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${maxBeaten ? 'bg-bad/20 text-bad' : 'bg-gold/15 text-gold'}`}
             >
               {maxBeaten ? `Max ${rupees(myMax)} beaten · raise` : `⚡ Auto up to ${rupees(myMax)}`}
             </button>
           ) : (
             canSetMax && (
-              <button type="button" onClick={onAutoBid} className="shrink-0 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold">
+              <button type="button" onClick={onAutoBid} className="tap-44 relative shrink-0 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold">
                 + Max bid
               </button>
             )

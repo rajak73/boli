@@ -99,6 +99,18 @@ export function ShowPreview({
       return;
     }
     if (e instanceof ApiError && e.code === 'UNAUTHENTICATED') return nav(loginPath);
+    // Max bids need a bidder profile: say what is missing and take them to fix it, then back here.
+    const back = encodeURIComponent(`/show/${show.id}`);
+    if (e instanceof ApiError && e.code === 'NO_ADDRESS') {
+      setAutoTarget(null);
+      toast({ text: 'Add a delivery address to set a max bid', tone: 'info', action: { label: 'Add address', to: `/me/address?next=${back}` } });
+      return;
+    }
+    if (e instanceof ApiError && e.code === 'NOT_ADULT') {
+      setAutoTarget(null);
+      toast({ text: 'Confirm you’re 18 or older to set a max bid', tone: 'info', action: { label: 'Confirm 18+', to: `/onboarding?next=${back}` } });
+      return;
+    }
     toast({ text: friendlyError(e), tone: 'bad' });
   };
   const saveAutoBid = async (lotId: string, maxPaise: number) => {
@@ -130,7 +142,7 @@ export function ShowPreview({
 
   return (
     <div className="mx-auto min-h-dvh max-w-2xl pb-10">
-      <TopBar title={show.storeName} back right={<ShareButton title={show.title} text={shareText} url={`/show/${show.id}`} label="Share this show" />} />
+      <TopBar title={show.storeName} pageTitle={show.title} back right={<ShareButton title={show.title} text={shareText} url={`/show/${show.id}`} label="Share this show" />} />
       <div className="relative aspect-[16/9] overflow-hidden">
         <Thumb src={show.thumbnailUrl} category={show.category} title={show.title} className="absolute inset-0 size-full" />
         <div className="absolute inset-0 bg-gradient-to-t from-ink to-transparent" />
@@ -156,7 +168,7 @@ export function ShowPreview({
               onClick={follow}
               disabled={busy === 'follow'}
               aria-pressed={following}
-              className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-bold disabled:opacity-60 ${following ? 'bg-white/10' : 'bg-brand-strong'}`}
+              className={`tap-44 relative shrink-0 rounded-full px-3 py-1.5 text-xs font-bold disabled:opacity-60 ${following ? 'bg-white/10' : 'bg-brand-strong'}`}
             >
               {following ? 'Following' : '+ Follow'}
             </button>

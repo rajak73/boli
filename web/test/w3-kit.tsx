@@ -23,6 +23,8 @@ export class Fail {
     public status: number,
     public code: string,
     public error: string,
+    /** Extra top-level fields, like the server's HttpError extras (e.g. {withdrawable}). */
+    public extra: Record<string, unknown> = {},
   ) {}
 }
 
@@ -74,7 +76,7 @@ export class FakeApi {
       const params = Object.fromEntries(route.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
       try {
         const out = await route.fn({ ...call, params });
-        if (out instanceof Fail) return json(out.status, { code: out.code, error: out.error });
+        if (out instanceof Fail) return json(out.status, { code: out.code, error: out.error, ...out.extra });
         return json(200, out ?? { ok: true });
       } catch (e) {
         return json(500, { code: 'SERVER_ERROR', error: String(e) });

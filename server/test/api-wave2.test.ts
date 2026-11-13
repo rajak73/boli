@@ -141,7 +141,7 @@ describe('wave 2 seller + admin routes', () => {
       expect(rows[0]).toEqual({ status: 'pending', start_price_paise: 100 });
       expect(built.ctx.engine.activeLot(showId)).toBeNull();
       const again = await call('POST', `/api/seller/lots/${lots[0]}/undo-start`, dada);
-      expect(again.status).toBe(400);
+      expect(again.status).toBe(409); // review round 2: engine state refusals are 409, like every route's
       expect(again.body.code).toBe('NOT_LIVE');
 
       // Start next picks the pulled lot again (it kept its place), at an override price.
@@ -150,12 +150,12 @@ describe('wave 2 seller + admin routes', () => {
       expect(next.body).toMatchObject({ lotId: lots[0], startPrice: 20_00 });
       await built.ctx.engine.placeBid(priyaId, lots[0], 20_00);
       const refused = await call('POST', `/api/seller/lots/${lots[0]}/undo-start`, dada);
-      expect(refused.status).toBe(400);
+      expect(refused.status).toBe(409);
       expect(refused.body).toMatchObject({ code: 'HAS_BIDS', bidCount: 1 });
 
       // Someone else's lot.
       const notMine = await call('POST', `/api/seller/lots/${lots[0]}/undo-start`, cardWali);
-      expect(notMine.status).toBe(400);
+      expect(notMine.status).toBe(403);
       expect(notMine.body.code).toBe('FORBIDDEN');
       await built.ctx.engine.cancelActive(showId);
       expect((await call('POST', `/api/seller/shows/${showId}/end`, dada)).status).toBe(200);

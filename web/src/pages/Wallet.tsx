@@ -5,6 +5,7 @@ import { useToast } from '../components/toast';
 import { ApiError, friendlyError, get, post } from '../lib/api';
 import { useAuth, type Me } from '../lib/auth';
 import { bidRoom, cleanRupeesTyping, DEFAULT_BID_LIMIT_PAISE, ledgerLabel, TRUSTED_AFTER_ORDERS, TRUSTED_BID_LIMIT_PAISE, parseRupees, rupees, rupeesInput, rupeesSigned, timeAgo, UPI_ID_RE, when } from '../lib/format';
+import { safeInternalPath } from '../lib/links';
 import { suggestTopUpRupees, TOPUP_MAX_PAISE, TOPUP_MIN_PAISE, useTopUp } from '../lib/topup';
 
 interface WalletData {
@@ -89,12 +90,10 @@ export function historyContext(h: WalletHistoryRow): string | null {
   return h.kind === 'refund' && h.memo ? h.memo : null;
 }
 
-const safePath = (p: string | null) => (p && p.startsWith('/') && !p.startsWith('//') ? p : null);
-
 export function WalletPage() {
   const [params] = useSearchParams();
   const need = Math.max(0, Math.round(Number(params.get('need')) || 0));
-  const back = safePath(params.get('back'));
+  const back = safeInternalPath(params.get('back'));
   const { me, wallet, refresh, refreshWallet } = useAuth();
   const nav = useNavigate();
   const toast = useToast();
@@ -435,6 +434,12 @@ export function WithdrawSheet({
   const [upiBlurred, setUpiBlurred] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /**
+   * What the server said can leave right now (top-ups cool for 7 days before they can be withdrawn), once a
+   * refusal told us. Until then the wallet's available balance is the best guess.
+   */
+  const [serverCap, setServerCap] = useState<number | null>(null);
+  const maxOut = Math.max(0, serverCap === null ? available : Math.min(available, serverCap));
 
   useEffect(() => {
     if (!open) return;
@@ -442,20 +447,23 @@ export function WithdrawSheet({
     setTouched(false);
     setUpiBlurred(false);
     setError(null);
+    setServerCap(null);
     setAmount(available > 0 ? rupeesInput(Math.min(available, WITHDRAW_MAX_PAISE)) : '');
     setUpi((u) => u || rememberedUpi());
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const paise = parseRupees(amount);
   const upiId = upi.trim().toLowerCase();
-  const minPaise = Math.max(1, Math.min(WITHDRAW_MIN_PAISE, available));
+  const minPaise = Math.max(1, Math.min(WITHDRAW_MIN_PAISE, maxOut));
   const amountError =
     paise === null || paise === 0
       ? 'Enter an amount, e.g. 500 or 499.50'
       : paise < minPaise
         ? `The minimum withdrawal is ${rupees(minPaise)}`
-        : paise > available
-          ? `You can withdraw up to ${rupees(Math.max(0, available))}`
+        : paise > maxOut
+          ? maxOut > 0
+            ? `You can withdraw up to ${rupees(maxOut)}${serverCap !== null && serverCap < available ? ' right now' : ''}`
+            : 'Nothing can be withdrawn right now'
           : paise > WITHDRAW_MAX_PAISE
             ? `You can withdraw up to ${rupees(WITHDRAW_MAX_PAISE)} at a time`
             : undefined;
@@ -475,6 +483,12 @@ export function WithdrawSheet({
       await onDone(paise, upiId);
     } catch (e) {
       setError(friendlyError(e));
+      // TOPUP_COOLING / INSUFFICIENT_FUNDS say how much can go now: offer exactly that instead of a guess.
+      const cap = e instanceof ApiError ? Number(e.data?.withdrawable) : NaN;
+      if (Number.isFinite(cap) && cap >= 0) {
+        setServerCap(cap);
+        setAmount(cap > 0 ? rupeesInput(Math.min(cap, available, WITHDRAW_MAX_PAISE)) : '');
+      }
       setStep('form');
     } finally {
       setBusy(false);
@@ -493,11 +507,11 @@ export function WithdrawSheet({
             if (ok) setStep('confirm');
           }}
         >
-          <p className="text-sm text-muted">Money you don’t need for bidding goes back to your bank through UPI. You can withdraw up to {rupees(Math.max(0, available))}.</p>
+          <p className="text-sm text-muted">Money you don’t need for bidding goes back to your bank through UPI. You can withdraw up to {rupees(maxOut)}.</p>
           <Field label="Amount (₹)" error={amountFieldError}>
             <div className="flex gap-2">
               <Input inputMode="decimal" aria-label="Amount to withdraw in rupees" value={amount} onChange={(e) => setAmount(cleanRupeesTyping(e.target.value))} aria-invalid={!!amountFieldError} />
-              <Button type="button" variant="secondary" onClick={() => setAmount(rupeesInput(Math.max(0, Math.min(available, WITHDRAW_MAX_PAISE))))}>
+              <Button type="button" variant="secondary" onClick={() => setAmount(rupeesInput(Math.min(maxOut, WITHDRAW_MAX_PAISE)))}>
                 Max
               </Button>
             </div>

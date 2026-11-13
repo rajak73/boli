@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
+import { Component, lazy, memo, Suspense, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
 import { catEmoji } from '../lib/format';
 import type { VideoStage as VideoStageType } from './VideoStage';
 
@@ -23,7 +23,11 @@ class VideoBoundary extends Component<{ fallback: (error: unknown) => ReactNode;
   }
 }
 
-export function LazyVideoStage(props: Props) {
+/**
+ * Memoised: its props are a few primitives, and the live room re-renders on every bid, chat line and viewer
+ * count; none of that may re-render the video player.
+ */
+export const LazyVideoStage = memo(function LazyVideoStage(props: Props) {
   const [attempt, setAttempt] = useState(0);
   // React.lazy caches a failed import, so each retry needs a fresh lazy component.
   const Stage = useMemo(() => lazy(loadStage), [attempt]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -51,4 +55,4 @@ export function LazyVideoStage(props: Props) {
       </Suspense>
     </VideoBoundary>
   );
-}
+});

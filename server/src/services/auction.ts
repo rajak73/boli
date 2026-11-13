@@ -130,8 +130,10 @@ interface LiveLot {
   condition: string;
   type: AuctionType;
   startPrice: number;
-  /** The start price on the run sheet before a start-time override (an undo puts it back). */
+  /** The run sheet's start price, type and timer before start-time overrides (an undo puts them back). */
   listedStartPrice: number;
+  listedType: string;
+  listedTimerSeconds: number;
   price: number;
   highBidder: { id: string; handle: string } | null;
   bidCount: number;
@@ -151,6 +153,8 @@ interface LiveLot {
   acceptedRequests: Set<string>;
   /** The seller's phone numbers (account + pickup address), for the linked-account check. */
   sellerPhones: Set<string>;
+  /** Bidders who lost the lead during the current bid + max-bid resolution ('outbid' is sent once it settles). */
+  outbid: Set<string>;
 }
 
 /** The settlement outcome is decided: retrying can't change it. */
@@ -601,6 +605,8 @@ export class AuctionEngine {
         startPrice,
         price: startPrice,
         listedStartPrice: lot.start_price_paise,
+        listedType: lot.type,
+        listedTimerSeconds: lot.timer_seconds,
         highBidder: null,
         bidCount: 0,
         startedAt: now,
@@ -613,6 +619,7 @@ export class AuctionEngine {
         qualified: new Set(),
         acceptedRequests: new Set(),
         sellerPhones,
+        outbid: new Set(),
       };
       this.live.set(lotId, created);
       this.activeByShow.set(showId, lotId);
@@ -861,7 +868,24 @@ export class AuctionEngine {
     this.emit.toUser(userId, 'wallet:changed', {});
     if (prev && prev.id !== userId) {
       this.emit.toUser(prev.id, 'wallet:changed', {});
-      this.emit.toUser(prev.id, 'outbid', { lotId: l.lotId, title: l.title, price: amount, showId: l.showId });
+      // Not yet: their max bid may answer in the same resolution (resolveAutoBids sends it when that settles).
+      l.outbid.add(prev.id);
+    }
+  }
+
+  /**
+   * Tells the bidders who lost the lead during this bid and its max-bid answers that they are outbid, unless
+   * their own max bid took the lead straight back. Otherwise a proxy that answered within milliseconds still
+   * produced "You've been outbid, bid again" (an in-app toast, and a web push when the app is closed) to
+   * someone who was winning. Called when the resolution ends (end of resolveAutoBids); caller holds the lot lock.
+   */
+  private flushOutbid(l: LiveLot) {
+    if (!l.outbid.size) return;
+    const users = [...l.outbid];
+    l.outbid.clear();
+    for (const u of users) {
+      if (l.highBidder?.id === u) continue;
+      this.emit.toUser(u, 'outbid', { lotId: l.lotId, title: l.title, price: l.price, showId: l.showId });
     }
   }
 
@@ -984,6 +1008,7 @@ export class AuctionEngine {
         }
       }
     } finally {
+      this.flushOutbid(l);
       if (stopped.length) {
         this.background('auto-bid stop notifications', async () => {
           for (const s of stopped) {
@@ -1317,12 +1342,20 @@ export class AuctionEngine {
       if (err instanceof HttpError && err.code === 'ORDER_CLOSED') throw new SettleAbort('ORDER_CLOSED', err.message);
       throw err;
     }
+    // Never charge money the wallet doesn't have. A full hold normally guarantees it, but a top-up refunded or
+    // charged back through the gateway while the user was top bidder (adjustTopup) takes the money out from
+    // under the hold: the wallet is then overdrawn and booking the win would pay the seller with platform money.
+    // (Checked after the charge: a hold bigger than the charge, e.g. its shipping part, frees money first.)
+    const w = await walletSummary(q, winner.id);
+    if (w.available < 0) {
+      throw new SettleAbort(
+        'NO_FUNDS',
+        reserved < order.charged
+          ? `reserved ${reserved} for a charge of ${order.charged} and the wallet can't cover the rest`
+          : `the wallet is overdrawn by ${-w.available} (a top-up behind the hold was reversed)`,
+      );
+    }
     if (reserved < order.charged) {
-      // The hold is missing or short. Never charge money the wallet doesn't have.
-      const w = await walletSummary(q, winner.id);
-      if (w.available < 0) {
-        throw new SettleAbort('NO_FUNDS', `reserved ${reserved} for a charge of ${order.charged} and the wallet can't cover the rest`);
-      }
       // The part that wasn't held was never checked against the exposure limit: it must fit now (wave 2 A).
       // (A fully held win only turns a hold into an order: exposure doesn't change.)
       const lim = await bidLimit(q, winner.id, this.config.rules);
@@ -1534,7 +1567,7 @@ export class AuctionEngine {
 
   /**
    * Undo start (wave 2 E): the seller pulls their running lot while it has no bids. It goes back to 'pending'
-   * on the run sheet with its listed start price (a start-time override is dropped) and keeps its max bids,
+   * on the run sheet exactly as listed (start-time price, type and timer overrides are dropped) and keeps its max bids,
    * and viewers get lot:ended { result: 'withdrawn', reason: 'seller' }. Once anyone has bid it can't be
    * pulled (HAS_BIDS): it runs to the end, or an admin stops it.
    */
@@ -1561,10 +1594,12 @@ export class AuctionEngine {
         }
         const withdraw = async (q: Queryable) => {
           // bid_count = 0 in the database too: a bid can't have slipped in (bids need the lot 'live').
+          // Every start-time override (price, type, timer) is dropped: the run sheet shows the lot as listed.
           const { rows } = await q.query(
-            `UPDATE lots SET status = 'pending', start_price_paise = $2, started_at = NULL, ended_at = NULL, bid_count = 0
+            `UPDATE lots SET status = 'pending', start_price_paise = $2, type = $3, timer_seconds = $4,
+                    started_at = NULL, ended_at = NULL, bid_count = 0
              WHERE id = $1 AND status = 'live' AND bid_count = 0 RETURNING id`,
-            [lotId, l.listedStartPrice],
+            [lotId, l.listedStartPrice, l.listedType, l.listedTimerSeconds],
           );
           if (!rows[0]) throw new BidError('STATE_CHANGED', 'This lot changed in the meantime. Refresh and try again.');
           const { rows: released } = await q.query<{ user_id: string }>(

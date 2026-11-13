@@ -5,7 +5,8 @@ import { Link, useSearchParams } from 'react-router';
 import { shortId, type Address, type SellerOrder } from '../../components/seller/types';
 import { Button, ErrorState, PageSpinner } from '../../components/ui';
 import { get } from '../../lib/api';
-import { rupees } from '../../lib/format';
+import { dateTimeIst, rupees } from '../../lib/format';
+import { usePageTitle } from '../../lib/title';
 
 const PRINT_CSS = `
 @page { size: A4 portrait; margin: 10mm; }
@@ -28,6 +29,7 @@ export function PackingSlips() {
   const [orders, setOrders] = useState<SellerOrder[] | null>(null);
   const [me, setMe] = useState<SellerMe | null>(null);
   const [error, setError] = useState<string | null>(null);
+  usePageTitle('Packing slips');
 
   const load = useCallback(async () => {
     setError(null);
@@ -50,7 +52,7 @@ export function PackingSlips() {
   if (!orders) return <PageSpinner />;
   const backTo = `/seller/orders${showId ? `?showId=${encodeURIComponent(showId)}` : ''}`;
   const pickup = me?.pickupAddress;
-  const printedAt = new Date().toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  const printedAt = dateTimeIst();
 
   return (
     <div className="min-h-dvh bg-ink print:bg-white">

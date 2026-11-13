@@ -246,7 +246,21 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
      */
     const leaveEpoch = new Map<string, number>();
     const latestJoin = new Map<string, number>();
+    /** show:join handlers still awaiting the database, per show. */
+    const pendingJoins = new Map<string, number>();
+    // Exposed for tests: this bookkeeping must stay as small as the shows the socket is actually in.
+    socket.data.joinState = { leaveEpoch, latestJoin, pendingJoins };
     let joinCounter = 0;
+    /**
+     * Drops a show's join/leave bookkeeping once the socket is neither in it nor joining it. Without this,
+     * every show:join of an unknown id and every show:leave of any id left an entry behind for the life of
+     * the connection: a client looping over random ids (within the rate limit) grew the maps without bound.
+     */
+    const forgetShow = (showId: string) => {
+      if (joined.has(showId) || pendingJoins.has(showId)) return;
+      leaveEpoch.delete(showId);
+      latestJoin.delete(showId);
+    };
     const bucket = new TokenBucket(
       ctx.config.rules.socketEventsPerWindow,
       ctx.config.rules.socketEventsPerWindow / ctx.config.rules.socketWindowMs,
@@ -298,55 +312,69 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
       broadcastViewers(showId);
     };
 
+    /** show:join after the bookkeeping: read the show, enter the room, answer with the room's state. */
+    const joinShow = async (showId: string, reply: Ack) => {
+      const epoch = leaveEpoch.get(showId) ?? 0;
+      const joinSeq = ++joinCounter;
+      latestJoin.set(showId, joinSeq);
+      const overtaken = () => (leaveEpoch.get(showId) ?? 0) !== epoch;
+      const { rows } = await ctx.db.query('SELECT id, status, pinned_message, seller_id FROM shows WHERE id = $1', [showId]);
+      if (!rows[0]) throw new BidError('NOT_FOUND', 'Show not found');
+      if (overtaken()) throw new BidError('LEFT', 'You left this show before joining finished');
+      hostOf.set(showId, rows[0].seller_id);
+      if (!joined.has(showId)) {
+        for (const old of joined) {
+          if (joined.size < MAX_JOINED) break;
+          leave(old);
+          forgetShow(old);
+        }
+        socket.join(showRoom(showId));
+        joined.add(showId);
+        broadcastViewers(showId);
+      }
+      const [{ rows: chat }, myBundle] = await Promise.all([
+        ctx.db.query(
+          `SELECT c.id, c.text, c.system, c.created_at, u.id AS user_id, u.handle
+           FROM chat_messages c LEFT JOIN users u ON u.id = c.user_id
+           WHERE c.show_id = $1 ORDER BY c.created_at DESC LIMIT 40`,
+          [showId],
+        ),
+        // C: what the viewer already has in this show's parcel (null for guests and before the first win).
+        user ? loadMyBundle(ctx.db, showId, user.id) : Promise.resolve(null),
+      ]);
+      // A leave arrived while the chat was loading: it already took us out of the room.
+      if (overtaken()) throw new BidError('LEFT', 'You left this show before joining finished');
+      reply({
+        ok: true,
+        data: {
+          joinSeq,
+          status: rows[0].status,
+          pinned: rows[0].pinned_message,
+          // The viewer's own auto-bid max is included for them only (never broadcast).
+          activeLot: ctx.engine.activeLot(showId, user?.id),
+          viewers: ctx.viewerCount(showId),
+          myBundle,
+          serverNow: ctx.clock(),
+          chat: camel<any[]>(chat)
+            .reverse()
+            .map((m) => ({ id: m.id, text: m.text, system: m.system, createdAt: m.createdAt, user: m.userId ? { id: m.userId, handle: m.handle } : null })),
+        },
+      });
+    };
+
     on(
       'show:join',
       schemas['show:join'],
       async ({ showId }, reply) => {
-        const epoch = leaveEpoch.get(showId) ?? 0;
-        const joinSeq = ++joinCounter;
-        latestJoin.set(showId, joinSeq);
-        const overtaken = () => (leaveEpoch.get(showId) ?? 0) !== epoch;
-        const { rows } = await ctx.db.query('SELECT id, status, pinned_message, seller_id FROM shows WHERE id = $1', [showId]);
-        if (!rows[0]) throw new BidError('NOT_FOUND', 'Show not found');
-        if (overtaken()) throw new BidError('LEFT', 'You left this show before joining finished');
-        hostOf.set(showId, rows[0].seller_id);
-        if (!joined.has(showId)) {
-          for (const old of joined) {
-            if (joined.size < MAX_JOINED) break;
-            leave(old);
-          }
-          socket.join(showRoom(showId));
-          joined.add(showId);
-          broadcastViewers(showId);
+        pendingJoins.set(showId, (pendingJoins.get(showId) ?? 0) + 1);
+        try {
+          await joinShow(showId, reply);
+        } finally {
+          const n = (pendingJoins.get(showId) ?? 1) - 1;
+          if (n > 0) pendingJoins.set(showId, n);
+          else pendingJoins.delete(showId);
+          forgetShow(showId);
         }
-        const [{ rows: chat }, myBundle] = await Promise.all([
-          ctx.db.query(
-            `SELECT c.id, c.text, c.system, c.created_at, u.id AS user_id, u.handle
-             FROM chat_messages c LEFT JOIN users u ON u.id = c.user_id
-             WHERE c.show_id = $1 ORDER BY c.created_at DESC LIMIT 40`,
-            [showId],
-          ),
-          // C: what the viewer already has in this show's parcel (null for guests and before the first win).
-          user ? loadMyBundle(ctx.db, showId, user.id) : Promise.resolve(null),
-        ]);
-        // A leave arrived while the chat was loading: it already took us out of the room.
-        if (overtaken()) throw new BidError('LEFT', 'You left this show before joining finished');
-        reply({
-          ok: true,
-          data: {
-            joinSeq,
-            status: rows[0].status,
-            pinned: rows[0].pinned_message,
-            // The viewer's own auto-bid max is included for them only (never broadcast).
-            activeLot: ctx.engine.activeLot(showId, user?.id),
-            viewers: ctx.viewerCount(showId),
-            myBundle,
-            serverNow: ctx.clock(),
-            chat: camel<any[]>(chat)
-              .reverse()
-              .map((m) => ({ id: m.id, text: m.text, system: m.system, createdAt: m.createdAt, user: m.userId ? { id: m.userId, handle: m.handle } : null })),
-          },
-        });
       },
       3,
     );
@@ -356,8 +384,12 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
       if (joinSeq !== undefined && latest !== undefined && joinSeq < latest) {
         return reply({ ok: true, data: { ignored: true } });
       }
-      leaveEpoch.set(showId, (leaveEpoch.get(showId) ?? 0) + 1);
-      leave(showId);
+      // Only a show this socket is in, or is still joining, has anything to leave or a join to overtake.
+      if (joined.has(showId) || pendingJoins.has(showId)) {
+        leaveEpoch.set(showId, (leaveEpoch.get(showId) ?? 0) + 1);
+        leave(showId);
+      }
+      forgetShow(showId);
       reply({ ok: true });
     });
 

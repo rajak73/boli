@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LotEnded } from '../src/services/auction.ts';
 import { walletSummary } from '../src/services/wallet.ts';
-import { assertInvariants, makeFixture, type Fixture } from './helpers.ts';
+import { assertInvariants, makeFixture, realSleep, type Fixture } from './helpers.ts';
 
 const SHIP = 7900;
 
@@ -24,17 +24,25 @@ describe('auction timers (autoTimers + fake timers)', () => {
     }
   });
 
+  // The database runs on real I/O. With PGlite (in-process) a transaction finishes within a few event-loop
+  // turns, but a real Postgres round trip takes real milliseconds: waiting a fixed number of turns timed out
+  // on CI (Postgres 16). So both helpers wait in REAL time (performance.now and the real setTimeout are not
+  // faked) and never move the fake clock.
   /** Lets queued promise work (DB round trips) finish without moving the fake clock. */
-  async function settle() {
-    for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(0);
-    await new Promise((r) => setImmediate(r));
+  async function settle(realMs = 50) {
+    const until = performance.now() + realMs;
+    while (performance.now() < until) {
+      await vi.advanceTimersByTimeAsync(0);
+      await realSleep(2);
+    }
   }
   const ended = () => f.emit.of('lot:ended').map((e) => e.payload as LotEnded);
-  async function waitFor(cond: () => boolean | Promise<boolean>, what: string) {
-    for (let i = 0; i < 200; i++) {
+  async function waitFor(cond: () => boolean | Promise<boolean>, what: string, realMs = 15_000) {
+    const until = performance.now() + realMs;
+    while (performance.now() < until) {
       if (await cond()) return;
       await vi.advanceTimersByTimeAsync(0);
-      await new Promise((r) => setImmediate(r));
+      await realSleep(2);
     }
     throw new Error(`timed out waiting for ${what}`);
   }

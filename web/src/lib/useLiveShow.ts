@@ -195,7 +195,11 @@ export function useLiveShow(showId: string | undefined) {
   const [autoBids, setAutoBids] = useState<Record<string, number>>({});
   /** My open order in this show as the last join ack stated it; `at` = when that join was sent. */
   const [joinBundle, setJoinBundle] = useState<{ bundle: MyBundle | null; at: number } | null>(null);
-  const [reactions, setReactions] = useState<ReactionBatch | null>(null);
+  /**
+   * Reactions go straight to their listeners (the floating-emoji layer), not into state: a batch every 500 ms
+   * must not re-render the whole live room (lot card, chat, every sheet).
+   */
+  const reactionListeners = useRef(new Set<(b: ReactionBatch) => void>());
   const reactionSeq = useRef(0);
   const joinedRef = useRef(false);
   const seqRef = useRef(0);
@@ -383,7 +387,9 @@ export function useLiveShow(showId: string | undefined) {
       subscribe('reactions', (p: { showId: string; counts?: unknown }) => {
         if (!mine(p)) return;
         const counts = cleanReactionCounts(p.counts);
-        if (Object.keys(counts).length) setReactions({ seq: ++reactionSeq.current, counts });
+        if (!Object.keys(counts).length) return;
+        const batch: ReactionBatch = { seq: ++reactionSeq.current, counts };
+        for (const fn of [...reactionListeners.current]) fn(batch);
       }),
     ];
     const stopClock = startClockSync();
@@ -503,6 +509,15 @@ export function useLiveShow(showId: string | undefined) {
     [applyAckState, rememberAutoBid],
   );
 
+  /** Listens for this show's reaction batches; returns the unsubscribe function. Stable across renders. */
+  const onReactions = useCallback((fn: (b: ReactionBatch) => void) => {
+    const set = reactionListeners.current;
+    set.add(fn);
+    return () => {
+      set.delete(fn);
+    };
+  }, []);
+
   /** Drops a max bid the server stopped on its own (e.g. 'autobid_stopped': wallet ran short). */
   const forgetAutoBid = useCallback((lotId: string) => rememberAutoBid(lotId, null, null), [rememberAutoBid]);
 
@@ -524,8 +539,8 @@ export function useLiveShow(showId: string | undefined) {
     autoBids,
     /** My open order in this show from the last join ack (null until a join answered with one). */
     joinBundle,
-    /** The latest reactions batch for this show. */
-    reactions,
+    /** Subscribes to this show's reaction batches (outside React state, see reactionListeners). */
+    onReactions,
     patchSeq,
     applyLots,
     applyLotState,

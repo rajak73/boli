@@ -18,7 +18,7 @@ export function ChatOverlay({ chat, hostId, onPick, lines = 6 }: { chat: StudioC
   return (
     <div className="pointer-events-none space-y-0.5 [mask-image:linear-gradient(to_bottom,transparent,black_30%)]" aria-label="Recent chat">
       {recent.map((m) => (
-        <div key={m.id} className="animate-chat-in text-[13px] leading-snug [text-shadow:0_1px_2px_rgb(0_0_0/0.9)]">
+        <div key={m.id} className="animate-chat-in text-[13px] leading-snug [overflow-wrap:anywhere] [text-shadow:0_1px_2px_rgb(0_0_0/0.9)]">
           {m.system ? (
             <span className="font-semibold text-gold">{m.text}</span>
           ) : canMute(m, hostId) ? (
@@ -39,7 +39,7 @@ export function ChatPanel({ chat, hostId, onPick, className = '' }: { chat: Stud
   const { ref, onScroll, unseen, jumpToBottom } = useStickToBottom<HTMLDivElement>(chat.at(-1)?.id);
   return (
     <div className={`relative ${className}`}>
-      <div ref={ref} onScroll={onScroll} data-testid="studio-chat" className="h-full space-y-1.5 overflow-y-auto pr-1 text-sm [overflow-anchor:none]">
+      <div ref={ref} onScroll={onScroll} data-testid="studio-chat" className="h-full space-y-1.5 overflow-y-auto overflow-x-hidden pr-1 text-sm [overflow-anchor:none] [overflow-wrap:anywhere]">
         {chat.length === 0 && <p className="py-6 text-center text-muted">No messages yet.</p>}
         {chat.map((m) => (
           <div key={m.id}>

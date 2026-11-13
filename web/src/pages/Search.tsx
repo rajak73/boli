@@ -4,6 +4,7 @@ import { ShowCard, type ShowCardData } from '../components/ShowCard';
 import { Avatar, Empty, ErrorState, Input, Spinner, Thumb } from '../components/ui';
 import { get } from '../lib/api';
 import { rating, rupees } from '../lib/format';
+import { usePageTitle } from '../lib/title';
 
 interface Results {
   shows: ShowCardData[];
@@ -18,6 +19,7 @@ export function SearchPage() {
   const [searching, setSearching] = useState(false);
   // Only the newest query may update the screen; a slow answer to an older query is dropped.
   const seq = useRef(0);
+  usePageTitle('Search');
 
   const run = useCallback(async (term: string) => {
     const my = ++seq.current;
@@ -51,7 +53,7 @@ export function SearchPage() {
 
   const term = q.trim();
   return (
-    <div className="px-4 py-3">
+    <div className="px-4 pb-3 pt-[max(env(safe-area-inset-top),0.75rem)]">
       <form role="search" onSubmit={(e) => (e.preventDefault(), term.length >= 2 && run(term))}>
         <div className="relative">
           <Input

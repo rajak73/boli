@@ -129,7 +129,14 @@ export interface Faults {
   clear(): void;
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+// Captured at import, before any test fakes timers: an injected delay is "the database is slow", which is
+// real time. On the faked setTimeout it would only end when a test advanced the fake clock AFTER the delay
+// was registered, and on real Postgres it is registered only after real network I/O (connect, BEGIN), so a
+// test that advanced the clock first hung forever (CI, engine-timers.test.ts on Postgres 16).
+const realSetTimeout = globalThis.setTimeout;
+/** Real-time sleep, even while a test runs with fake timers. */
+export const realSleep = (ms: number) => new Promise<void>((r) => realSetTimeout(r, ms));
+const sleep = realSleep;
 
 /** Wraps a Db so tests can make chosen statements fail or transactions answer late. */
 export function faultDb(inner: Db): Db & { faults: Faults } {

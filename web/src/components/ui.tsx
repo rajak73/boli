@@ -15,6 +15,7 @@ import { useNavigate } from 'react-router';
 import { friendlyError } from '../lib/api';
 import { catEmoji } from '../lib/format';
 import { shareLink } from '../lib/share';
+import { usePageTitle } from '../lib/title';
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'good';
 // Filled buttons use the darker brand/red so white text stays readable (WCAG AA, 4.5:1).
@@ -428,22 +429,37 @@ export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: { id: 
 /** True when this tab was reached by in-app navigation, so "back" has somewhere to go. */
 export const canGoBack = () => ((window.history.state as { idx?: number } | null)?.idx ?? 0) > 0;
 
-export function TopBar({ title, back, right }: { title: ReactNode; back?: boolean | string; right?: ReactNode }) {
+export function TopBar({
+  title,
+  back,
+  right,
+  pageTitle,
+}: {
+  title: ReactNode;
+  back?: boolean | string;
+  right?: ReactNode;
+  /** The browser tab title; defaults to `title` when that is plain text. */
+  pageTitle?: string;
+}) {
   const nav = useNavigate();
+  usePageTitle(pageTitle ?? (typeof title === 'string' ? title : undefined));
   return (
-    <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-line bg-ink/90 px-3 backdrop-blur">
-      {back && (
-        <button
-          type="button"
-          onClick={() => (typeof back === 'string' ? nav(back) : canGoBack() ? nav(-1) : nav('/'))}
-          className="flex size-10 shrink-0 items-center justify-center rounded-full hover:bg-white/10"
-          aria-label="Back"
-        >
-          ←
-        </button>
-      )}
-      <h1 className="min-w-0 flex-1 truncate text-lg font-bold">{title}</h1>
-      {right}
+    // safe-top: an installed iPhone app draws under the status bar (viewport-fit=cover).
+    <header className="safe-top sticky top-0 z-30 border-b border-line bg-ink/90 backdrop-blur">
+      <div className="flex h-14 items-center gap-2 px-3">
+        {back && (
+          <button
+            type="button"
+            onClick={() => (typeof back === 'string' ? nav(back) : canGoBack() ? nav(-1) : nav('/'))}
+            className="tap-44 relative flex size-10 shrink-0 items-center justify-center rounded-full hover:bg-white/10"
+            aria-label="Back"
+          >
+            ←
+          </button>
+        )}
+        <h1 className="min-w-0 flex-1 truncate text-lg font-bold">{title}</h1>
+        {right}
+      </div>
     </header>
   );
 }
@@ -521,10 +537,12 @@ export function ShareButton({
       </Button>
     );
   }
+  // The 44px touch area needs a positioned button; a caller placing it absolutely already provides that.
+  const positioned = /(^|\s)(absolute|fixed|sticky)(\s|$)/.test(className) ? '' : 'relative ';
   const look =
     variant === 'tile'
       ? 'size-11 rounded-xl border border-line bg-panel-2 hover:border-muted/50'
-      : 'size-9 rounded-full bg-black/55 backdrop-blur';
+      : `tap-44 ${positioned}size-9 rounded-full bg-black/55 backdrop-blur`;
   return (
     <button type="button" onClick={onClick} aria-label={label} className={`flex shrink-0 items-center justify-center text-white transition active:scale-95 ${look} ${className}`}>
       <ShareIcon className={variant === 'tile' ? 'size-5' : 'size-4'} />

@@ -89,7 +89,8 @@ export async function runJobsOnce(ctx: Ctx): Promise<JobStats> {
       [r.disputeWindowHours],
     );
     stats.completed = await each('complete', rows.map((x) => x.id), async (id) => {
-      await db.tx((q) => completeOrder(q, emit, config, id));
+      const out = await db.tx((q) => completeOrder(q, emit, config, id));
+      pushNotifications(emit, out.pending); // after COMMIT
     });
   });
 
@@ -100,7 +101,8 @@ export async function runJobsOnce(ctx: Ctx): Promise<JobStats> {
       [r.autoDeliverDays],
     );
     stats.autoDelivered = await each('auto-deliver', rows.map((x) => x.id), async (id) => {
-      await db.tx((q) => markDelivered(q, emit, id, 'courier'));
+      const out = await db.tx((q) => markDelivered(q, emit, id, 'courier'));
+      pushNotifications(emit, out.pending); // after COMMIT
     });
   });
 
@@ -348,18 +350,29 @@ export async function runJobsOnce(ctx: Ctx): Promise<JobStats> {
   return stats;
 }
 
-/** Runs the jobs every config.jobsIntervalMs; a run never overlaps the previous one. Returns a stop function. */
-export function startJobs(ctx: Ctx) {
-  let running = false;
+/**
+ * Runs the jobs every config.jobsIntervalMs; a run never overlaps the previous one. Returns a stop function
+ * that resolves once the run in progress (if any) has finished: graceful shutdown awaits it before closing
+ * the database, so a refund or escrow release loop is never cut off by a closed connection pool.
+ */
+export function startJobs(ctx: Ctx): () => Promise<void> {
+  let current: Promise<void> | null = null;
+  let stopped = false;
   const timer = setInterval(() => {
-    if (running) return;
-    running = true;
-    runJobsOnce(ctx)
-      .catch((err) => reportJobFailure(ctx, 'run', err))
+    if (current || stopped) return;
+    current = runJobsOnce(ctx)
+      .then(
+        () => undefined,
+        (err) => reportJobFailure(ctx, 'run', err),
+      )
       .finally(() => {
-        running = false;
+        current = null;
       });
   }, ctx.config.jobsIntervalMs);
   timer.unref();
-  return () => clearInterval(timer);
+  return async () => {
+    stopped = true;
+    clearInterval(timer);
+    if (current) await current;
+  };
 }

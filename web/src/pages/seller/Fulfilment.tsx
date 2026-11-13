@@ -11,6 +11,7 @@ import { Badge, Button, Card, Empty, ErrorState, Field, Input, PageSpinner, Sele
 import { useToast } from '../../components/toast';
 import { get, patch, post, type ApiError } from '../../lib/api';
 import { ORDER_STATUS, rupees, when } from '../../lib/format';
+import { safeHref } from '../../lib/links';
 
 type Tab = 'ship' | 'shipped' | 'disputed' | 'done';
 const TAB_STATUS: Record<Tab, string[]> = {
@@ -300,7 +301,7 @@ function OrderCard({
   const live = o.showStatus === 'live';
   const open = o.status === 'paid' || o.status === 'packed';
   const refunded = o.refundedPaise ?? 0;
-  const evidence = o.disputeEvidenceUrls ?? [];
+  const evidence: string[] = (o.disputeEvidenceUrls ?? []).flatMap((u: unknown) => safeHref(u) ?? []);
   return (
     <Card className="p-4">
       <div className="flex items-start gap-3">

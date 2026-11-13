@@ -7,6 +7,7 @@ import { useToast } from '../components/toast';
 import { del, friendlyError, get, post } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { bidRoom, rating, rupees, when } from '../lib/format';
+import { usePageTitle } from '../lib/title';
 
 /** GET a list; null while loading. */
 function useList<T = any>(path: string) {
@@ -82,6 +83,7 @@ export function MePage() {
   const following = useList('/me/following');
   const [removing, setRemoving] = useState<string | null>(null);
   const [askLogoutAll, setAskLogoutAll] = useState(false);
+  usePageTitle('Me');
 
   if (!me) return null;
   const room = bidRoom(me);
@@ -140,7 +142,7 @@ export function MePage() {
   };
 
   return (
-    <div className="space-y-5 px-4 py-5">
+    <div className="space-y-5 px-4 pb-5 pt-[max(env(safe-area-inset-top),1.25rem)]">
       <div className="flex items-center gap-4">
         <Avatar name={me.handle} size={60} />
         <div className="min-w-0 flex-1">
@@ -190,7 +192,7 @@ export function MePage() {
                     onClick={() => unsave(l)}
                     disabled={removing === id}
                     aria-label={`Remove ${l.title} from saved`}
-                    className="flex size-10 shrink-0 items-center justify-center rounded-full bg-white/5 text-gold disabled:opacity-50"
+                    className="tap-44 relative flex size-10 shrink-0 items-center justify-center rounded-full bg-white/5 text-gold disabled:opacity-50"
                   >
                     <BookmarkIcon filled />
                   </button>

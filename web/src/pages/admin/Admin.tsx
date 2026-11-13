@@ -57,7 +57,7 @@ export function AdminPage() {
 
   return (
     <div className="mx-auto min-h-dvh max-w-4xl">
-      <TopBar title="🛡️ Boli Admin" back="/me" />
+      <TopBar title="🛡️ Boli Admin" pageTitle="Admin" back="/me" />
       <div className="p-4">
         <Tabs value={tab} onChange={setTab} tabs={[
           { id: 'overview', label: 'Overview' },

@@ -6,14 +6,15 @@ import { useToast } from '../components/toast';
 import { ApiError, friendlyError, patch } from '../lib/api';
 import { useAuth, type Address } from '../lib/auth';
 import { CATEGORIES } from '../lib/format';
+import { safeInternalPath } from '../lib/links';
+import { usePageTitle } from '../lib/title';
 
 const HANDLE_RE = /^[a-z0-9_]{3,20}$/;
 
 export function Onboarding() {
   const { me, refresh } = useAuth();
   const [params] = useSearchParams();
-  const rawNext = params.get('next');
-  const next = rawNext && rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/';
+  const next = safeInternalPath(params.get('next')) ?? '/';
   const nav = useNavigate();
   const toast = useToast();
   const [step, setStep] = useState<1 | 2>(1);
@@ -23,6 +24,7 @@ export function Onboarding() {
   const [interests, setInterests] = useState<string[]>(me?.interests ?? []);
   const [adult, setAdult] = useState(!!me?.isAdult);
   const [busy, setBusy] = useState(false);
+  usePageTitle('Set up your profile');
 
   const handleHint = handle.length > 0 && !HANDLE_RE.test(handle) ? '3-20 lowercase letters, numbers or _' : undefined;
 
@@ -54,7 +56,7 @@ export function Onboarding() {
   };
 
   return (
-    <div className="mx-auto max-w-md px-5 py-8">
+    <div className="mx-auto max-w-md px-5 pb-8 pt-[max(env(safe-area-inset-top),2rem)]">
       <div className="mb-6 text-sm font-semibold text-muted">Step {step} of 2</div>
       {step === 1 ? (
         <div className="space-y-5">

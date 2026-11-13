@@ -5,12 +5,12 @@ import { TopBar } from '../components/ui';
 import { useToast } from '../components/toast';
 import { friendlyError, patch } from '../lib/api';
 import { useAuth, type Address } from '../lib/auth';
+import { safeInternalPath } from '../lib/links';
 
 export function AddressPage() {
   const { me, refresh } = useAuth();
   const [params] = useSearchParams();
-  const rawNext = params.get('next');
-  const next = rawNext && rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : null;
+  const next = safeInternalPath(params.get('next'));
   const nav = useNavigate();
   const toast = useToast();
   const [busy, setBusy] = useState(false);

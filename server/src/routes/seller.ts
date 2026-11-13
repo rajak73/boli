@@ -10,6 +10,7 @@ import { encryptField, sellerBankContext } from '../lib/crypto.ts';
 import { assertNoContactInfo, containsContactInfo, moderateChat } from '../lib/moderation.ts';
 import { badRequest, camel, CATEGORY_IDS, conflict, forbidden, HttpError, notFound, uid } from '../lib/util.ts';
 import { acct, balance } from '../services/ledger.ts';
+import { SHOW_STARTING_PUSH_MINUTES } from '../services/jobs.ts';
 import { BANK_CHANGE, BANK_CHANGE_HOLD_HOURS, PAYOUT_HOLD_COLS } from '../services/moderation.ts';
 import { createNotification, createNotifications, pushNotifications, type PendingNotification } from '../services/notifications.ts';
 import { addStrike, rawSql, refundOrder, transitionOrder } from '../services/orders.ts';
@@ -511,7 +512,13 @@ export function sellerRoutes(ctx: Ctx) {
       );
       const updated = rows[0];
       let told: PendingNotification[] = [];
-      if (Math.abs(new Date(updated.scheduled_at).getTime() - new Date(show.scheduled_at).getTime()) >= 60_000) {
+      const movedMs = Math.abs(new Date(updated.scheduled_at).getTime() - new Date(show.scheduled_at).getTime());
+      if (movedMs >= SHOW_STARTING_PUSH_MINUTES * 60_000) {
+        // The "starts in 15 minutes" push already sent was about the old time: send it again before the new one.
+        // (A smaller nudge keeps it, so nobody gets the same reminder twice within minutes.)
+        await q.query('DELETE FROM show_push_sent WHERE show_id = $1', [show.id]);
+      }
+      if (movedMs >= 60_000) {
         // Followers and everyone who tapped "Remind me" hear about the new time.
         const { rows: audience } = await q.query<{ user_id: string }>(
           `SELECT follower_id AS user_id FROM follows WHERE seller_id = $1

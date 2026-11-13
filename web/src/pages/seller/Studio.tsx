@@ -21,6 +21,7 @@ import { Badge, Button, Card, ErrorState, Input, LiveBadge, PageSpinner, Select,
 import { useToast } from '../../components/toast';
 import { del, get, post } from '../../lib/api';
 import { rupees } from '../../lib/format';
+import { usePageTitle } from '../../lib/title';
 import { useLiveShow } from '../../lib/useLiveShow';
 
 const TIMER_CHOICES = [10, 15, 20, 30, 45, 60];
@@ -101,6 +102,7 @@ export function Studio() {
   const stageRef = useRef<HTMLDivElement>(null);
   /** The latest start-next action, for the auto-advance timer (defined after the loading guard). */
   const fireNext = useRef<() => void>(() => undefined);
+  usePageTitle(show ? `Studio: ${show.title}` : 'Studio');
 
   const load = useCallback(async () => {
     try {
@@ -339,25 +341,25 @@ export function Studio() {
           </div>
         ) : null}
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/60 via-transparent to-black/70" />
-        <div className="absolute inset-x-0 top-0 flex items-center gap-2 p-3">
-          <button type="button" onClick={() => nav('/seller')} className="flex size-9 shrink-0 items-center justify-center rounded-full bg-black/40 backdrop-blur" aria-label="Back to dashboard">←</button>
+        <div className="absolute inset-x-0 top-0 flex items-center gap-2 p-3 pt-[max(env(safe-area-inset-top),0.75rem)]">
+          <button type="button" onClick={() => nav('/seller')} className="tap-44 relative flex size-9 shrink-0 items-center justify-center rounded-full bg-black/40 backdrop-blur" aria-label="Back to dashboard">←</button>
           <div className="min-w-0 flex-1 truncate font-bold [text-shadow:0_1px_2px_rgb(0_0_0/0.8)]">{show.title}</div>
           {status === 'live' && <Badge>👁 {live.viewers}</Badge>}
           {status === 'live' && <LiveBadge />}
           {status === 'scheduled' && <Badge>🔒 Preview</Badge>}
         </div>
         {status === 'live' && (
-          <div className="absolute inset-x-3 top-14 flex gap-3 text-xs font-semibold text-white/90 [text-shadow:0_1px_2px_rgb(0_0_0/0.9)]">
+          <div className="absolute inset-x-3 top-[calc(env(safe-area-inset-top)+3.5rem)] flex gap-3 text-xs font-semibold text-white/90 [text-shadow:0_1px_2px_rgb(0_0_0/0.9)]">
             <span>⏱ {show.startedAt ? <Elapsed since={show.startedAt} /> : '—'}</span>
             <span>💰 {rupees(show.gmv)}</span>
             <span>{doneCount}/{auctionCount} lots</span>
           </div>
         )}
         {status === 'scheduled' && (
-          <div className="absolute inset-x-3 top-14 text-xs text-white/80 [text-shadow:0_1px_2px_rgb(0_0_0/0.9)]">Only you can see this camera until you go live.</div>
+          <div className="absolute inset-x-3 top-[calc(env(safe-area-inset-top)+3.5rem)] text-xs text-white/80 [text-shadow:0_1px_2px_rgb(0_0_0/0.9)]">Only you can see this camera until you go live.</div>
         )}
         {status === 'live' && !live.connected && (
-          <div role="status" className="absolute inset-x-3 top-24 rounded-xl bg-bad/85 px-3 py-1.5 text-center text-xs font-semibold">
+          <div role="status" className="absolute inset-x-3 top-[calc(env(safe-area-inset-top)+6rem)] rounded-xl bg-bad/85 px-3 py-1.5 text-center text-xs font-semibold">
             {live.everJoined ? 'Reconnecting… bids and chat will catch up' : 'Connecting to your show…'}
           </div>
         )}
@@ -541,7 +543,7 @@ export function Studio() {
                         <div className="truncate text-sm font-semibold">{l.title}</div>
                         <div className="truncate text-xs text-muted">{lotMeta(l)}</div>
                       </div>
-                      <button type="button" className="flex size-9 items-center justify-center rounded-lg text-muted hover:bg-white/5" aria-label={`Edit ${l.title}`} onClick={() => setEditLot(l)}>✎</button>
+                      <button type="button" className="flex size-11 items-center justify-center rounded-lg text-muted hover:bg-white/5" aria-label={`Edit ${l.title}`} onClick={() => setEditLot(l)}>✎</button>
                     </div>
                   ))}
                   {upNext.length === 0 && <p className="text-sm text-muted">Run sheet is empty. Use “+ Quick” to snap and sell an item.</p>}
@@ -561,7 +563,7 @@ export function Studio() {
                             <div className="truncate font-semibold">{l.title}</div>
                             <div className="text-xs text-muted">{rupees(l.buyNowPricePaise)} · {left > 0 ? `${left} left` : 'Sold out'} · {l.quantitySold} sold</div>
                           </div>
-                          <button type="button" className="flex size-9 items-center justify-center rounded-lg text-muted hover:bg-white/5" aria-label={`Edit ${l.title}`} onClick={() => setEditLot(l)}>✎</button>
+                          <button type="button" className="flex size-11 items-center justify-center rounded-lg text-muted hover:bg-white/5" aria-label={`Edit ${l.title}`} onClick={() => setEditLot(l)}>✎</button>
                           {l.status !== 'sold_out' && left > 0 && <Button size="sm" variant="secondary" onClick={() => askWithdraw(l)}>Withdraw</Button>}
                         </div>
                       );

@@ -4,6 +4,7 @@ import { Badge, Button, Card, ConfirmSheet, Empty, ErrorState, Field, Input, Pag
 import { useToast } from '../components/toast';
 import { ApiError, friendlyError, get, post, uploadImage } from '../lib/api';
 import { ORDER_STATUS, plural, rupees, when } from '../lib/format';
+import { safeHref } from '../lib/links';
 
 const STEPS = [
   { key: 'paid', label: 'Paid', at: 'paidAt' },
@@ -24,9 +25,10 @@ type Load = { kind: 'loading' } | { kind: 'missing' } | { kind: 'error'; error: 
  */
 export function evidenceOf(o: any): string[] {
   const list = o.dispute?.evidenceUrls ?? o.disputeEvidenceUrls ?? o.evidenceUrls;
-  if (Array.isArray(list)) return list.filter((u: unknown): u is string => typeof u === 'string' && u.length > 0);
-  const one = o.dispute?.evidenceUrl ?? o.disputeEvidenceUrl;
-  return typeof one === 'string' && one ? [one] : [];
+  // Server data becomes <a href>: only in-app paths and https URLs.
+  if (Array.isArray(list)) return list.flatMap((u: unknown) => safeHref(u) ?? []);
+  const one = safeHref(o.dispute?.evidenceUrl ?? o.disputeEvidenceUrl);
+  return one ? [one] : [];
 }
 
 /** What a resolved dispute refunded (dispute.refundPaise in the nested shape). */
@@ -208,8 +210,12 @@ export function OrderDetail() {
               Seller is late · cancel & refund
             </Button>
           )}
-          {['shipped', 'delivered'].includes(o.status) && !o.disputeId && (
-            <Button className="w-full" variant="secondary" onClick={() => setDisputeOpen(true)}>Report a problem</Button>
+          {/* Only an OPEN issue blocks a new one: after a rejected or resolved claim the buyer can still
+              report something else (e.g. "not received" rejected, then the parcel arrives damaged). */}
+          {['shipped', 'delivered'].includes(o.status) && o.disputeStatus !== 'open' && (
+            <Button className="w-full" variant="secondary" onClick={() => setDisputeOpen(true)}>
+              {o.disputeId ? 'Report another problem' : 'Report a problem'}
+            </Button>
           )}
           <p className="text-center text-xs text-muted">🛡️ Boli buyer protection: full refund if your item doesn’t arrive or isn’t as described. Record an unboxing video and take photos for faster resolution.</p>
         </div>
@@ -399,7 +405,7 @@ export function DisputeSheet({ open, onClose, onSubmit, busy }: { open: boolean;
                   type="button"
                   aria-label="Remove photo"
                   onClick={() => remove(p.key)}
-                  className="absolute right-1 top-1 flex size-6 items-center justify-center rounded-full bg-black/70 text-xs text-white"
+                  className="tap-44 absolute right-1 top-1 flex size-7 items-center justify-center rounded-full bg-black/70 text-xs text-white"
                 >
                   ✕
                 </button>

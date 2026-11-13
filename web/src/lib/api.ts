@@ -53,6 +53,43 @@ export function friendlyError(e: unknown): string {
   return 'Something went wrong. Please try again.';
 }
 
+const FIELD_WORDS: Record<string, string> = { upi: 'UPI', id: 'ID', ifsc: 'IFSC', otp: 'OTP', url: 'link', urls: 'links', gst: 'GST', pan: 'PAN' };
+
+/** "address.pincode" -> "Pincode", "startPricePaise" -> "Start price", "upiId" -> "UPI ID". */
+function fieldLabel(path: string): string {
+  const seg = path.split('.').filter((p) => p && !/^\d+$/.test(p)).pop() ?? '';
+  const words = seg
+    .replace(/Paise$/, '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/_/g, ' ')
+    .toLowerCase()
+    .split(' ')
+    .filter(Boolean)
+    .map((w) => FIELD_WORDS[w] ?? w);
+  const s = words.join(' ');
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
+}
+
+/**
+ * The server's validation errors read "address.pincode: Pincode must be 6 digits" (zod path + message). People
+ * see the message alone when it is a sentence, otherwise it is put in plain words with a readable field name.
+ */
+export function validationMessage(raw: unknown): string {
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!text) return 'Please check the details and try again.';
+  const m = /^([A-Za-z_][\w.]*): (.+)$/s.exec(text);
+  if (!m) return text;
+  const label = fieldLabel(m[1]);
+  const msg = m[2].trim();
+  if (!label) return msg;
+  if (/^required$/i.test(msg)) return `${label} is required`;
+  // "UPI ID" keeps its capitals; "Pincode" becomes "pincode" mid-sentence.
+  if (/^(invalid|invalid input)$/i.test(msg)) return `Please check the ${/^[A-Z]{2}/.test(label) ? label : label.charAt(0).toLowerCase() + label.slice(1)}`;
+  // Already a sentence ("Pincode must be 6 digits", "Enter a valid IFSC"): say just that.
+  if (/^[A-Z₹]/.test(msg) && msg.split(/\s+/).length >= 3) return msg;
+  return `${label}: ${msg}`;
+}
+
 /** Fired when the server rejects our token (expired, logged out elsewhere, revoked). */
 export const UNAUTHORIZED_EVENT = 'boli:unauthorized';
 
@@ -110,7 +147,8 @@ export async function api<T = any>(
       }
     }
     const fallback = res.status >= 500 ? 'Boli is having trouble right now. Please try again.' : 'Something went wrong';
-    throw new ApiError(data?.error ?? fallback, data?.code ?? 'ERROR', res.status, data);
+    const message = data?.code === 'VALIDATION' ? validationMessage(data?.error) : (data?.error ?? fallback);
+    throw new ApiError(message, data?.code ?? 'ERROR', res.status, data);
   }
   return data as T;
 }

@@ -5,14 +5,14 @@ import { useToast } from '../components/toast';
 import { ApiError, friendlyError, post, tokenStore } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { isIndianMobile, normalizeIndianPhone } from '../lib/format';
+import { safeInternalPath } from '../lib/links';
+import { usePageTitle } from '../lib/title';
 
 /** Seconds before "Resend OTP" unlocks (matches the server's per-phone cooldown). */
 export const OTP_RESEND_SECONDS = 30;
 
 /** Only same-site paths are allowed as a post-login destination. */
-function safeNext(raw: string | null) {
-  return raw && raw.startsWith('/') && !raw.startsWith('//') ? raw : '/';
-}
+const safeNext = (raw: string | null) => safeInternalPath(raw) ?? '/';
 
 export function Login() {
   const [params] = useSearchParams();
@@ -27,6 +27,7 @@ export function Login() {
   const { me, loading, login } = useAuth();
   const nav = useNavigate();
   const toast = useToast();
+  usePageTitle('Log in');
 
   // Tick once a second while the resend cooldown runs.
   useEffect(() => {

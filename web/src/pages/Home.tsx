@@ -5,6 +5,7 @@ import { Badge, Empty, ErrorState, PageSpinner, Thumb } from '../components/ui';
 import { get, tokenStore } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { CATEGORIES, rupees, when } from '../lib/format';
+import { usePageTitle } from '../lib/title';
 
 interface HomeData {
   live: ShowCardData[];
@@ -20,6 +21,7 @@ export function Home() {
   const [data, setData] = useState<HomeData | null>(null);
   const [error, setError] = useState<unknown>(null);
   const seq = useRef(0);
+  usePageTitle(null);
 
   const load = useCallback(async () => {
     const my = ++seq.current;
@@ -52,7 +54,7 @@ export function Home() {
 
   return (
     <div>
-      <header className="sticky top-0 z-30 flex items-center justify-between bg-ink/90 px-4 py-3 backdrop-blur">
+      <header className="sticky top-0 z-30 flex items-center justify-between bg-ink/90 px-4 pb-3 pt-[max(env(safe-area-inset-top),0.75rem)] backdrop-blur">
         <div className="flex items-center gap-2">
           <img src="/favicon.svg" alt="" className="size-8" />
           <span className="text-xl font-black tracking-tight">Boli</span>

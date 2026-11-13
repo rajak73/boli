@@ -74,7 +74,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             {t.action && (
               <button
                 type="button"
-                className="shrink-0 rounded-lg bg-white px-2.5 py-1.5 text-xs font-bold text-black"
+                className="tap-44 relative shrink-0 rounded-lg bg-white px-2.5 py-1.5 text-xs font-bold text-black"
                 onClick={(e) => {
                   e.stopPropagation();
                   const a = t.action!;
