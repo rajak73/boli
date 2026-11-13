@@ -4,7 +4,7 @@ import { Badge, Button, Card, ConfirmSheet, ErrorState, Field, Input, PageSpinne
 import { useToast } from '../components/toast';
 import { ApiError, friendlyError, get, post } from '../lib/api';
 import { useAuth, type Me } from '../lib/auth';
-import { bidRoom, cleanRupeesTyping, DEFAULT_BID_LIMIT_PAISE, ledgerLabel, TRUSTED_AFTER_ORDERS, TRUSTED_BID_LIMIT_PAISE, parseRupees, rupees, rupeesInput, rupeesSigned, timeAgo, UPI_ID_RE, when } from '../lib/format';
+import { bidRoom, cleanRupeesTyping, ledgerLabel, parseRupees, rupees, rupeesInput, rupeesSigned, timeAgo, UPI_ID_RE, when } from '../lib/format';
 import { safeInternalPath } from '../lib/links';
 import { DEFAULT_RULES, usePolicyRules } from './legal/rules';
 import { suggestTopUpRupees, TOPUP_MAX_PAISE, TOPUP_MIN_PAISE, useTopUp } from '../lib/topup';
@@ -353,6 +353,8 @@ export function WalletPage() {
  */
 export function BidLimitCard({ me }: { me: Pick<Me, 'bidLimitPaise' | 'exposurePaise'> | null }) {
   const room = bidRoom(me);
+  // The limits the server enforces (env-configurable, GET /api/platform rules), not the bundled defaults.
+  const rules = usePolicyRules().raw;
   if (!room) return null;
   const full = room.left <= 0;
   return (
@@ -369,8 +371,8 @@ export function BidLimitCard({ me }: { me: Pick<Me, 'bidLimitPaise' | 'exposureP
         {full ? 'You’ve reached your limit. It frees up as orders are delivered or bids are released.' : `You can bid up to ${rupees(room.left)} more.`}
       </p>
       <p className="text-xs text-muted">
-        {room.limit === DEFAULT_BID_LIMIT_PAISE
-          ? `It rises to ${rupees(TRUSTED_BID_LIMIT_PAISE)} after ${TRUSTED_AFTER_ORDERS} of your orders are delivered. `
+        {room.limit === rules.defaultBidLimitPaise && rules.trustedBidLimitPaise > rules.defaultBidLimitPaise
+          ? `It rises to ${rupees(rules.trustedBidLimitPaise)} after ${rules.trustedAfterOrders} of your orders are delivered. `
           : ''}
         Bids still need money in your wallet; it only leaves when you win.
       </p>

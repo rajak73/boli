@@ -160,7 +160,7 @@ export function StatementDocument({ s, current }: { s: StatementData; current: b
           <h2 className="text-lg font-black uppercase tracking-wide">Monthly statement</h2>
           <dl className="mt-1 grid grid-cols-[auto_auto] justify-start gap-x-3 sm:justify-end">
             <dt className="text-neutral-500">Statement no.</dt>
-            <dd className="font-mono font-semibold">{s.statementNumber}</dd>
+            <dd className="font-mono font-semibold [overflow-wrap:anywhere]">{s.statementNumber}</dd>
             <dt className="text-neutral-500">Period</dt>
             <dd>{monthPeriod(s.month)}</dd>
             <dt className="text-neutral-500">Generated</dt>

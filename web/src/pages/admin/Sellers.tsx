@@ -137,7 +137,7 @@ function SellerDetail({ s, onChanged }: { s: AdminSeller; onChanged: () => void 
   return (
     <div className="space-y-4">
       <div className="space-y-1 text-sm">
-        <div className="text-muted">{[catLabel(s.category), phoneText(s.phone) ?? (isDeletedUser(s) ? 'account deleted' : null), s.instagram || 'no social link'].filter(Boolean).join(' · ')}</div>
+        <div className="text-muted">{[catLabel(s.category), isDeletedUser(s) ? 'account deleted' : phoneText(s.phone), s.instagram || 'no social link'].filter(Boolean).join(' · ')}</div>
         <div>Legal name <b className="break-words">{s.legalName || '—'}</b>{!s.legalName && <span className="text-muted"> (applied before legal names were asked; buyers see the store name)</span>}</div>
         <div>PAN {s.pan ?? '—'} · GSTIN {s.gstin ?? '—'}</div>
         <div className="text-muted">{s.sellerTermsAcceptedAt ? `Seller Terms v${s.sellerTermsVersion ?? '?'} accepted ${dateTimeIst(s.sellerTermsAcceptedAt)}` : 'Seller Terms not accepted yet'}</div>

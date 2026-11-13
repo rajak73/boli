@@ -4,6 +4,7 @@
 // neutral wording in place of the missing details (see FALLBACK_PLATFORM).
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './api';
+import { DEFAULT_BID_LIMIT_PAISE, TRUSTED_AFTER_ORDERS, TRUSTED_BID_LIMIT_PAISE } from './format';
 
 /**
  * Version of the Terms, Privacy Policy and Seller Terms whose text ships in this app. Sent as
@@ -40,6 +41,57 @@ export interface PolicyRules {
   maxShippingFeePaise: number;
   maxEvidencePhotos: number;
   bankChangeHoldHours: number;
+  /** Me → Download my data, per 24 hours (round 5; services/account.ts EXPORTS_PER_DAY). */
+  exportsPerDay: number;
+  /** Changes of the (unverified) delivery-address phone per 24 hours (round 5; services/risk.ts). */
+  addressPhoneChangesPerDay: number;
+}
+
+/**
+ * The fallback for an older server or while the details load; mirrors the server's defaults (server/src/config.ts
+ * `fees` / `rules` and the constants next to them). A full-stack test checks they match. pages/legal/rules.ts formats
+ * them for the policies.
+ */
+export const DEFAULT_RULES: PolicyRules = {
+  /** Issue window after delivery (DISPUTE_WINDOW_HOURS). */
+  disputeWindowHours: 48,
+  /** Seller dispatch deadline after the show ends (SHIP_WITHIN_HOURS). */
+  shipWithinHours: 48,
+  /** Unshipped this long after the deadline -> automatic refund (AUTO_REFUND_AFTER_SHIP_BY_HOURS). */
+  autoRefundAfterHours: 72,
+  /** Shipped this long without a delivery scan -> marked delivered (AUTO_DELIVER_DAYS). */
+  autoDeliverDays: 10,
+  /** Top-ups can't be withdrawn for this long (TOPUP_COOLING_DAYS). */
+  topupCoolingDays: 7,
+  minWithdrawalPaise: 100_00,
+  /** Per request (MAX_WITHDRAWAL_PAISE). */
+  maxWithdrawalPaise: 1_00_000_00,
+  /** A late bid pushes the timer back to at least this many seconds (ANTI_SNIPE_MS / 1000). */
+  antiSnipeSeconds: 5,
+  defaultBidLimitPaise: DEFAULT_BID_LIMIT_PAISE,
+  trustedBidLimitPaise: TRUSTED_BID_LIMIT_PAISE,
+  trustedAfterOrders: TRUSTED_AFTER_ORDERS,
+  trustedOrderMinPaise: 200_00,
+  standardCommissionBps: 800,
+  gstOnCommissionBps: 1800,
+  tdsBps: 10,
+  maxCommissionBps: 3000,
+  strikesToSuspend: 5,
+  strikeWindowDays: 30,
+  maxShippingFeePaise: 500_00,
+  maxEvidencePhotos: 6,
+  /** Payouts wait this long after bank details change. */
+  bankChangeHoldHours: 24,
+  /** Data downloads per 24 hours (EXPORTS_PER_DAY; in `rules` from round 5). */
+  exportsPerDay: 3,
+  /** Delivery-phone changes per 24 hours (ADDRESS_PHONE_CHANGES_PER_DAY; in `rules` from round 5). */
+  addressPhoneChangesPerDay: 5,
+};
+
+/** One enforced rule (GET /api/platform `rules`), or its bundled default until / unless it arrives. */
+export function usePolicyRule<K extends keyof PolicyRules>(key: K): number {
+  const { platform } = usePlatform();
+  return platform.rules?.[key] ?? DEFAULT_RULES[key];
 }
 
 export const POLICY_RULE_KEYS = [
@@ -47,7 +99,7 @@ export const POLICY_RULE_KEYS = [
   'minWithdrawalPaise', 'maxWithdrawalPaise', 'antiSnipeSeconds', 'defaultBidLimitPaise', 'trustedBidLimitPaise',
   'trustedAfterOrders', 'trustedOrderMinPaise', 'standardCommissionBps', 'gstOnCommissionBps', 'tdsBps',
   'maxCommissionBps', 'strikesToSuspend', 'strikeWindowDays', 'maxShippingFeePaise', 'maxEvidencePhotos',
-  'bankChangeHoldHours',
+  'bankChangeHoldHours', 'exportsPerDay', 'addressPhoneChangesPerDay',
 ] as const satisfies readonly (keyof PolicyRules)[];
 
 /**

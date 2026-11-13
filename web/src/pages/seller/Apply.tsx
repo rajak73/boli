@@ -1,6 +1,6 @@
 import { useState, type ChangeEvent } from 'react';
 import { useNavigate } from 'react-router';
-import { Button, Field, Input, Select, Textarea, TopBar } from '../../components/ui';
+import { Button, Field, Input, NewTabNote, Select, Textarea, TopBar } from '../../components/ui';
 import { useToast } from '../../components/toast';
 import { post } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
@@ -152,9 +152,9 @@ export function SellerApply() {
             />
             <span>
               I have read and agree to the{' '}
-              <a href="/legal/seller-terms" target="_blank" rel="noopener" className="font-semibold text-brand underline underline-offset-2">Seller Terms</a>{' '}
+              <a href="/legal/seller-terms" target="_blank" rel="noopener" className="font-semibold text-brand underline underline-offset-2">Seller Terms<NewTabNote /></a>{' '}
               and the{' '}
-              <a href="/legal/prohibited-items" target="_blank" rel="noopener" className="font-semibold text-brand underline underline-offset-2">Prohibited Items Policy</a>,
+              <a href="/legal/prohibited-items" target="_blank" rel="noopener" className="font-semibold text-brand underline underline-offset-2">Prohibited Items Policy<NewTabNote /></a>,
               including the commission, {rules.gstOnCommission} GST on it and {rules.tds} TDS deducted from my sales.
             </span>
           </label>

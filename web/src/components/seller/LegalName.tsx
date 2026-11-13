@@ -6,10 +6,22 @@ import { ApiError, friendlyError, patch } from '../../lib/api';
 import { useToast } from '../toast';
 import { Button, Card, Field, Input } from '../ui';
 
+/**
+ * Joiners (ZWNJ U+200C, ZWJ U+200D) at the end, and spaces. A joiner right after a combining mark is kept: the
+ * virama + ZWJ that ends "മേനോന്‍" is how older Malayalam keyboards write the chillu ൻ, so dropping it would print
+ * "മേനോന്" (a different spelling). Anywhere else at the edges a joiner means nothing.
+ */
+const EDGE_END = /(?:\s|(?<!\p{M})[\u200C\u200D])+$/u;
+const EDGE_START = /^[\s\u200C\u200D]+/;
+
 /** "  Arjun   Mehta " -> "Arjun Mehta": what the server stores. */
-export const cleanLegalName = (s: string) => s.trim().replace(/\s+/g, ' ');
-/** Same characters the server accepts (letters in any script, digits, spaces and . , & ' ( ) / -). */
-const LEGAL_NAME_RE = /^[\p{L}\p{M}\d .,&'()/-]+$/u;
+export const cleanLegalName = (s: string) => s.replace(EDGE_START, '').replace(EDGE_END, '').replace(/\s+/g, ' ');
+/**
+ * Same characters the server accepts: letters in any script, digits, spaces and . , & ' ( ) / -, plus the zero-width
+ * joiner and non-joiner (U+200D, U+200C) that Indian-language keyboards put inside Malayalam, Devanagari, Bengali and
+ * other names (round 5).
+ */
+const LEGAL_NAME_RE = /^[\p{L}\p{M}\d .,&'()/\u200C\u200D-]+$/u;
 
 /** The legal-name problem, or null. Mirrors the server (2-120 characters, no symbols). */
 export function legalNameProblem(raw: string): string | null {

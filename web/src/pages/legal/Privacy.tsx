@@ -1,6 +1,10 @@
 import { Link } from 'react-router';
 import type { Platform } from '../../lib/platform';
 import { GrievanceContact, LegalPage, operatorName, SupportContact, type LegalSection } from './LegalPage';
+import { rulesOf } from './rules';
+
+/** 3 -> "3 times a day", 1 -> "once a day". */
+const timesADay = (n: number) => (n === 1 ? 'once a day' : `${n} times a day`);
 
 const summary = () => (
   <>
@@ -15,7 +19,10 @@ const summary = () => (
   </>
 );
 
-const sections = (p: Platform): LegalSection[] => [
+const sections = (p: Platform): LegalSection[] => {
+  // The limits the server enforces (GET /api/platform rules, round 5), else the bundled 3 and 5.
+  const R = rulesOf(p);
+  return [
   {
     id: 'who',
     title: 'Who we are',
@@ -194,11 +201,11 @@ const sections = (p: Platform): LegalSection[] => [
         <ul>
           <li>
             <strong>Access:</strong> <strong>Me → Download my data</strong> gives you a file with your profile, address, orders, bids, wallet
-            history, recent notifications, reports, follows and push subscriptions. You can download it up to 3 times a day.
+            history, recent notifications, reports, follows and push subscriptions. You can download it up to {timesADay(R.exportsPerDay)}.
           </li>
           <li>
             <strong>Correction:</strong> edit your name and delivery address any time in <Link to="/me">Me</Link>. The phone number on your
-            delivery address can be changed up to 5 times a day (it isn’t verified, so changes are limited to stop misuse).
+            delivery address can be changed up to {timesADay(R.addressPhoneChangesPerDay)} (it isn’t verified, so changes are limited to stop misuse).
           </li>
           <li>
             <strong>Erasure:</strong> <strong>Me → Delete account</strong> anonymises your account. It is available once you have no open orders,
@@ -280,7 +287,8 @@ const sections = (p: Platform): LegalSection[] => [
       </p>
     ),
   },
-];
+  ];
+};
 
 export function PrivacyPage() {
   return <LegalPage title="Privacy Policy" summary={summary} sections={sections} />;

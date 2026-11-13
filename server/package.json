@@ -6,6 +6,8 @@
     "dev": "NODE_ENV=development tsx watch src/index.ts",
     "start": "NODE_ENV=production node --import tsx src/index.ts",
     "migrate": "NODE_ENV=${NODE_ENV:-production} node --import tsx src/migrate.ts",
+    "admin": "NODE_ENV=${NODE_ENV:-production} node --import tsx src/cli/admin.ts",
+    "preflight": "NODE_ENV=${NODE_ENV:-production} node --import tsx src/cli/preflight.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "sim": "tsx scripts/simulate-bidders.ts"

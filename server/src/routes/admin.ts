@@ -129,7 +129,7 @@ export function adminRoutes(ctx: Ctx) {
   const SELLER_COLS = `s.user_id, s.store_name, s.legal_name, s.seller_terms_version, s.seller_terms_accepted_at, s.bio, s.instagram, s.category, s.pan, s.gstin, s.bank_account_last4, s.bank_ifsc,
     s.bank_account_name, s.pickup_address, s.status, s.level, s.founding, s.commission_bps, s.rating_sum, s.rating_count,
     s.review_note, s.suspended_reason, s.created_at, s.approved_at, s.reinstated_at, s.shipping_fee_paise,
-    u.phone, u.handle, u.strikes, (s.bank_account_enc IS NOT NULL) AS has_full_bank,
+    u.phone, u.handle, u.strikes, u.deleted_at, (s.bank_account_enc IS NOT NULL) AS has_full_bank,
     ${liveBlockedUntilSql('s.user_id')} AS live_blocked_until, ${bankChangedAtSql('s.user_id')} AS bank_changed_at`;
 
   r.get('/sellers', async (req, res) => {
@@ -500,13 +500,16 @@ export function adminRoutes(ctx: Ctx) {
   });
 
   // ---------------------------------------------------------------- users
-  /** Users, with their exposure limit: bidLimitPaise (the admin override, null = default rule) and the effective limit. */
+  /**
+   * Users, with their exposure limit: bidLimitPaise (the admin override, null = default rule) and the effective limit,
+   * and deletedAt (when the user deleted their account, else null; round 5 B3, also in the sellers list).
+   */
   r.get('/users', async (req, res) => {
     const term = z.string().trim().max(60).catch('').parse(req.query.q ?? '').replace(/^@/, '');
     const like = `%${term.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
     const { rows } = await ctx.db.query(
       `SELECT u.id, u.phone, u.handle, u.name, u.banned, u.strikes, u.created_at, u.is_admin, s.status AS seller_status,
-              u.bid_limit_paise
+              u.bid_limit_paise, u.deleted_at
        FROM users u LEFT JOIN sellers s ON s.user_id = u.id
        WHERE ($1 = '' OR u.handle ILIKE $2 OR u.phone LIKE $2 OR u.name ILIKE $2) ORDER BY u.created_at DESC LIMIT 50`,
       [term, like],

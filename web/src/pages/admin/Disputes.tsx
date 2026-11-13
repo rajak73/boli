@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { cleanRupeeInput, paiseToInput, rupeesToPaise } from '../../components/seller/money';
 import { shortId } from '../../components/seller/types';
-import { Badge, Button, Card, Empty, Field, Input, PageSpinner, Sheet, Tabs, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Empty, Field, Input, NEW_TAB, PageSpinner, Sheet, Tabs, Textarea } from '../../components/ui';
 import { get, post } from '../../lib/api';
 import { rupees, timeAgo, when } from '../../lib/format';
 import { safeHref } from '../../lib/links';
@@ -115,7 +115,7 @@ function DisputeCard({ d, onResolve }: { d: AdminDispute; onResolve: () => void 
       {evidence.length > 0 && (
         <div className="flex gap-2 overflow-x-auto" aria-label="Buyer evidence">
           {evidence.map((url) => (
-            <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="shrink-0">
+            <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="shrink-0" aria-label={`Open buyer evidence, ${NEW_TAB}`}>
               <img src={url} alt="Buyer evidence" className="size-20 rounded-lg object-cover" loading="lazy" />
             </a>
           ))}

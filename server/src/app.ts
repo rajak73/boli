@@ -31,6 +31,7 @@ import { startJobs } from './services/jobs.ts';
 import { razorpayEnabled } from './services/payments.ts';
 import { PushService, pushHook, type PushTransport } from './services/push.ts';
 import { postSystemMessage } from './services/shows.ts';
+import { createSmsSender, type SmsTransport } from './services/sms.ts';
 import { createStorage } from './services/storage.ts';
 import { videoEnabled } from './services/video.ts';
 import { securityHeaders, serveWebApp } from './web.ts';
@@ -66,6 +67,8 @@ export interface BuildAppOptions {
   onFatal?: (err: Error) => void;
   /** Web push delivery (tests pass a fake; default: the web-push library). Only used when VAPID keys are set. */
   pushTransport?: PushTransport;
+  /** HTTP to the SMS gateway (tests pass a fake; default: fetch). Only used when SMS_PROVIDER is set. */
+  smsTransport?: SmsTransport;
 }
 
 export interface BuiltApp {
@@ -264,7 +267,7 @@ export async function buildApp(overrides: Partial<AppConfig> = {}, opts: BuildAp
   });
 
   const auth = authMiddleware(ctx);
-  app.use('/api/auth', authRoutes(ctx, { limiter }));
+  app.use('/api/auth', authRoutes(ctx, { limiter, sms: createSmsSender(config.sms, { transport: opts.smsTransport }) }));
   // Withdrawal routers check auth themselves; the guards here keep them fail-closed regardless.
   // Banned users may withdraw their balance (restricted session, MONEY-11), so this guard lets them through.
   app.use(

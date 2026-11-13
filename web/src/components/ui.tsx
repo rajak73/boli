@@ -51,6 +51,14 @@ export function Button({
   );
 }
 
+/** Said after the name of a link that opens a new tab (WCAG G201), so screen-reader users aren't lost. */
+export const NEW_TAB = 'opens in a new tab';
+/**
+ * Visually hidden ", opens in a new tab" for inside a link that opens a new tab. (A comma rather than a leading space:
+ * accessible-name computations trim each part, which would glue "Terms of Use(opens…" together.)
+ */
+export const NewTabNote = () => <span className="sr-only">, {NEW_TAB}</span>;
+
 export function Spinner({ small }: { small?: boolean }) {
   return (
     <span

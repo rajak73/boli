@@ -51,17 +51,20 @@ Run `npm run dev -w web -- --host` and open `http://<your-laptop-ip>:5173` on th
 **Buyers**
 - Phone OTP login, onboarding (18+ confirmation, interests, delivery address)
 - Home: live now, "Starting at ₹1", upcoming shows, category filter, search
-- **Live room**: video, real-time bidding with a server-synced countdown, custom bids, late-bid protection, sudden death, chat, Buy Now, "You won!" moment, outbid alerts
+- **Live room**: video, real-time bidding with a server-synced countdown, custom bids, max bids, late-bid protection, sudden death, chat, Buy Now, "You won!" moment, outbid flash, reactions, an Up next card between lots
+- **Bid without leaving the room**: log in, set a handle and 18+, add an address and top up in a sheet over the video, then the tapped bid goes in. The real cost is shown up front ("+₹79 shipping once", then "Shipping paid ✓").
 - Wallet: top-up (Razorpay or dev), money held while you're the top bidder, history
 - Orders: timeline, tracking, confirm delivery, report a problem (dispute), rate the seller, cancel and refund if the seller ships late
-- Collection, following, notifications, seller profiles with reviews
+- Collection, following, notifications (in-app and web push: show live, starting in 15 min, won, shipped, outbid while away), seller profiles with reviews and the seller's legal details
+- Printable order receipts, "Report this show", Download my data, Delete account
+- Legal pages: Terms, Privacy, Refunds, Shipping, Seller Terms, Prohibited Items, and Contact with the grievance officer. Their numbers come from the server's live policy values.
 
 **Sellers**
 - Application with PAN/GSTIN/bank/pickup address → admin approval (founding 0% or standard 8%)
 - Show scheduling, cover photo, run sheet (auction / sudden death / Buy Now, reorder, photos)
-- **Studio**: camera, start lots with a timer, sudden-death toggle, Quick lot, pinned message, chat with mute, live stats, end show
+- **Studio**: camera, start lots with a timer (optional start-price override), undo a start with no bids, auto-advance with a 5 s countdown, sudden-death toggle, Quick lot, pinned message, chat with mute, live stats, end show
 - Fulfilment: one pack list per buyer, address copy, tracking entry, ship-by deadline, disputes
-- Earnings: in escrow, ready for payout, payout history
+- Earnings: in escrow, ready for payout, payout history, printable monthly statements (commission, GST on commission, TDS)
 
 **Admin / Trust & Safety**
 - Overview: GMV, commission, GST, TDS, escrow
@@ -69,6 +72,7 @@ Run `npm run dev -w web -- --host` and open `http://<your-laptop-ip>:5173` on th
 - Live monitoring with a **kill switch**
 - Disputes: refund or reject, strike the seller
 - Late orders, user bans, payouts (record the UTR)
+- Show reports, bidders sharing a device or IP with the seller, per-user bid limits, closed and deleted accounts
 
 **Rules built into the engine**
 - Bid steps: under ₹500 +₹10 · ₹500–2,000 +₹50 · ₹2,000–10,000 +₹100 · over ₹10,000 +₹500
@@ -106,11 +110,19 @@ server/  (Node + Express 5 + Socket.IO)                         LiveKit server /
 ## Tests
 
 ```bash
-npm test          # 21 tests: auction engine + end-to-end API flow
+npm test                      # server: ~300 tests (PGlite; CI also runs them on Postgres 16)
+(cd web && npx vitest run)    # web: ~500 tests, incl. full-stack tests against the real server in-process
 npm run typecheck
 ```
 
-They cover bid rules, holds, outbid release, anti-snipe, sudden death, parallel bids (no wallet over-commit), shipping once per show, Buy Now stock, the new-user cap, escrow split (commission/GST/TDS), refunds, disputes, seller onboarding, payouts, image validation, and that the ledger always balances.
+They cover:
+- **Auction engine:** bid rules, holds, outbid release, anti-snipe, sudden death, max bids, parallel bids (no wallet over-commit), exposure limits.
+- **Orders and money:** shipping once per show, Buy Now stock, escrow split (commission/GST/TDS), refunds, disputes, payouts, and that the ledger always balances.
+- **Live channel:** reconnects and session revocation.
+- **Push and privacy:** web push, authorization on every route (who may see or change what), personal-data masking, account deletion and export.
+- **Web app:** every buyer, seller and admin screen.
+
+CI (`.github/workflows/ci.yml`) runs all of it, plus the build and a production migration of a fresh database.
 
 Load test against a running dev server (after a seller goes live and starts a lot):
 
@@ -128,20 +140,19 @@ See [.env.example](.env.example). All optional for local dev.
 |---|---|---|
 | Live video | Built (LiveKit) | `LIVEKIT_URL/API_KEY/API_SECRET` (LiveKit Cloud or self-hosted; local: `brew install livekit && livekit-server --dev`, key `devkey`, secret `secret`) |
 | Payments | Built (Razorpay Orders + Checkout + webhook) | Razorpay account → test keys first, then live keys after KYC |
-| SMS OTP | Stub | MSG91 (or similar) + DLT-registered template. Production refuses OTP until wired in `routes/auth.ts`. |
+| SMS OTP | Built (MSG91 or 2Factor) | `SMS_PROVIDER` + the provider's key and a DLT-registered OTP template (text in `.env.example`). Production refuses to boot without it. |
 | Shipping labels | Manual tracking entry | Shiprocket API for labels, pickup and delivery webhooks |
 | Seller KYC | Manual admin review | KYC vendor (HyperVerge / IDfy / Digio) for PAN + bank penny-drop |
-| Image storage | Local disk | S3 / Cloudflare R2 |
+| Image storage | Built (S3-compatible: AWS S3, Cloudflare R2, MinIO; or local disk on a persistent volume) | `S3_BUCKET/S3_REGION/S3_ACCESS_KEY/S3_SECRET_KEY`, or `UPLOADS_DIR` |
 | Push / WhatsApp | In-app notifications + Web Push (VAPID; on when `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY` are set) | WhatsApp provider (Gupshup / Interakt) |
 
-## Deploying (outline)
+## Deploying
 
-1. Postgres (Neon / Supabase / AWS RDS **Mumbai region**) → set `DATABASE_URL`.
-2. `npm run build` (builds `web/dist`), then run the server with `NODE_ENV=production WEB_DIST_DIR=../web/dist JWT_SECRET=... npm start` on Render / Railway / a VM. One process serves the API, Socket.IO and the web app.
-3. LiveKit Cloud project → set the LIVEKIT_* values.
-4. Razorpay keys + a webhook to `https://<domain>/api/webhooks/razorpay` (events `payment.captured`, `order.paid`).
-5. HTTPS domain (required for camera access and Razorpay).
-6. Operator details (production refuses to boot or migrate without them): `COMPANY_LEGAL_NAME`, `COMPANY_ADDRESS`, `SUPPORT_EMAIL`, `GRIEVANCE_OFFICER_NAME`, `GRIEVANCE_OFFICER_EMAIL`. Optional: `COMPANY_CIN`, `COMPANY_GSTIN`, `SUPPORT_PHONE`, `GRIEVANCE_OFFICER_PHONE`. They appear on the legal pages, receipts and seller statements. See `docs/launch-checklist.md` for everything outside the code.
+**Start here: [docs/GO-LIVE.md](docs/GO-LIVE.md).** It's the step-by-step guide: the registrations and accounts only the founder can do, one settings file, one deploy command, verification, a dry run and running it afterwards.
+
+In short: one Linux server runs `deploy/deploy.sh`, which builds the Docker image (API + Socket.IO + web app in one process), checks every setting (`npm run preflight`), starts it behind Caddy (automatic HTTPS) with managed Postgres, and smoke-tests the live site (`scripts/smoke.mjs`). Settings live in `deploy/production.env` (template: `deploy/production.env.example`; secrets come from `scripts/generate-secrets.mjs`). CI builds and boots the same image on every push.
+
+Run exactly **one** app process per database. Live auctions are owned by a single engine, so use stop-then-start deploys (Compose does this).
 
 ---
 
@@ -159,7 +170,8 @@ These are business and legal items, not code bugs. Confirm each with a CA and a 
 ## Next up (roadmap)
 
 - UPI Reserve Pay holds and refunds to the original payment method (see above)
-- Shiprocket labels and delivery webhooks; SMS OTP; KYC vendor
-- Redis for multi-server scale; FCM / WhatsApp notifications
-- Auto-bid (max bid), hidden reserve price, OBS/RTMP for a second camera, AI listing from a photo
+- Shiprocket labels and delivery webhooks; KYC vendor
+- Redis for multi-server scale; WhatsApp notifications
+- Hidden reserve price, OBS/RTMP for a second camera, AI listing from a photo
+- Hindi / Hinglish UI
 - Native Android app (React Native) on the same API

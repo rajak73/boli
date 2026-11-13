@@ -10,8 +10,9 @@ import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { brotliCompress, constants as zlib, gzip } from 'node:zlib';
-import type { AppConfig } from './config.ts';
+import { POLICIES_UPDATED_AT, type AppConfig } from './config.ts';
 import type { Ctx } from './context.ts';
+import type { Queryable } from './db/index.ts';
 import { CATEGORIES, escapeHtml, isUuid } from './lib/util.ts';
 import type { Storage } from './services/storage.ts';
 
@@ -174,10 +175,112 @@ export function injectMeta(template: string, m: PageMeta): string {
   return stripped.replace(/<\/head>/i, () => `  ${tags}\n  </head>`);
 }
 
+// ---------------------------------------------------------------- robots.txt and sitemap.xml (go-live kit G1)
+/** What crawlers stay out of: the API and every signed-in, seller-tools and admin page. Show and seller pages are public. */
+export const ROBOTS_DISALLOW = ['/api/', '/admin', '/seller/', '/seller', '/wallet', '/orders', '/me', '/notifications', '/onboarding', '/login'];
+/** The public pages that are always in the sitemap (the legal pages are linked from every footer). */
+export const SITEMAP_PAGES = [
+  '/',
+  '/search',
+  '/legal/terms',
+  '/legal/privacy',
+  '/legal/refunds',
+  '/legal/shipping',
+  '/legal/seller-terms',
+  '/legal/prohibited-items',
+  '/contact',
+];
+export const SITEMAP_MAX_SHOWS = 1000;
+export const SITEMAP_MAX_SELLERS = 1000;
+export const SITEMAP_CACHE_MS = 10 * 60_000;
+
+export function robotsTxt(origin: string | null): string {
+  return [
+    '# Show and seller pages are public and shareable; account, seller-tools and admin pages are not.',
+    'User-agent: *',
+    'Allow: /',
+    ...ROBOTS_DISALLOW.map((p) => `Disallow: ${p}`),
+    ...(origin ? ['', `Sitemap: ${origin}/sitemap.xml`] : []),
+    '',
+  ].join('\n');
+}
+
+export interface SitemapData {
+  shows: { id: string; lastmod: Date }[];
+  sellers: { id: string; lastmod: Date }[];
+}
+
+/**
+ * What the sitemap lists besides the fixed pages: scheduled and live shows (the visibility rules of routes/public.ts:
+ * an approved, unbanned seller, a scheduled show not more than 2 hours past its start) and approved seller profiles.
+ */
+export async function loadSitemapData(db: Queryable): Promise<SitemapData> {
+  const { rows: shows } = await db.query<{ id: string; lastmod: Date }>(
+    `SELECT sh.id, GREATEST(sh.created_at, sh.started_at) AS lastmod
+     FROM shows sh JOIN sellers s ON s.user_id = sh.seller_id JOIN users su ON su.id = s.user_id
+     WHERE sh.status IN ('live', 'scheduled') AND (sh.status = 'live' OR sh.scheduled_at > now() - interval '2 hours')
+       AND s.status = 'approved' AND NOT su.banned
+     ORDER BY (sh.status = 'live') DESC, sh.scheduled_at, sh.id LIMIT ${SITEMAP_MAX_SHOWS}`,
+  );
+  // A profile changes when the seller is approved or reinstated, and lists their upcoming shows.
+  const { rows: sellers } = await db.query<{ id: string; lastmod: Date }>(
+    `SELECT s.user_id AS id,
+            GREATEST(s.created_at, s.approved_at, s.reinstated_at, (SELECT MAX(sh.created_at) FROM shows sh WHERE sh.seller_id = s.user_id)) AS lastmod
+     FROM sellers s JOIN users u ON u.id = s.user_id
+     WHERE s.status = 'approved' AND NOT u.banned AND u.deleted_at IS NULL
+     ORDER BY lastmod DESC, s.user_id LIMIT ${SITEMAP_MAX_SELLERS}`,
+  );
+  return { shows, sellers };
+}
+
+/** The sitemap XML for `origin`: the fixed public pages, then the shows and sellers, each with lastmod. */
+export function renderSitemap({ shows, sellers }: SitemapData, origin: string): string {
+  const w3c = (d: Date) => new Date(d).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const dated = [...shows, ...sellers].map((r) => new Date(r.lastmod).getTime()).filter(Number.isFinite);
+  const activity = dated.length ? w3c(new Date(Math.max(...dated))) : POLICIES_UPDATED_AT;
+  const entry = (path: string, lastmod: string) => `  <url><loc>${escapeHtml(`${origin}${path}`)}</loc><lastmod>${lastmod}</lastmod></url>`;
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    ...SITEMAP_PAGES.map((p) => entry(p, p === '/' || p === '/search' ? activity : POLICIES_UPDATED_AT)),
+    ...shows.map((s) => entry(`/show/${s.id}`, w3c(s.lastmod))),
+    ...sellers.map((s) => entry(`/s/${s.id}`, w3c(s.lastmod))),
+    '</urlset>',
+    '',
+  ].join('\n');
+}
+
+/** GET /robots.txt and GET /sitemap.xml, with absolute URLs from PUBLIC_URL (else the request's host). */
+function seoRoutes(app: Express, ctx: Ctx) {
+  app.get('/robots.txt', (req, res) => {
+    res.set({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }).send(robotsTxt(siteOrigin(ctx.config, req)));
+  });
+  // The database is read at most once per 10 minutes (concurrent crawlers share one read), whatever the Host header
+  // says: only the rendering depends on the origin.
+  let cached: { at: number; data: Promise<SitemapData> } | null = null;
+  app.get('/sitemap.xml', async (req, res) => {
+    const origin = siteOrigin(ctx.config, req);
+    if (!origin) return res.status(404).set('Content-Type', 'text/plain; charset=utf-8').send('Not found');
+    const now = ctx.clock();
+    if (!cached || now - cached.at >= SITEMAP_CACHE_MS) {
+      const fresh = { at: now, data: loadSitemapData(ctx.db) };
+      fresh.data.catch(() => {
+        if (cached === fresh) cached = null;
+      });
+      cached = fresh;
+    }
+    const xml = renderSitemap(await cached.data, origin);
+    res.set({ 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': `public, max-age=${SITEMAP_CACHE_MS / 1000}` }).send(xml);
+  });
+}
+
 export function serveWebApp(app: Express, ctx: Ctx, storage: Storage, dist: string) {
   const indexFile = join(dist, 'index.html');
   if (!existsSync(indexFile)) throw new Error(`${indexFile} is missing: build the web app (npm run build)`);
   const template = readFileSync(indexFile, 'utf8');
+
+  // Generated, so ahead of the static files (web/public/robots.txt is only a fallback for a static host).
+  seoRoutes(app, ctx);
 
   // Hashed, content-addressed files: cache forever; a missing chunk is a 404, never the SPA shell.
   app.use(

@@ -4,7 +4,8 @@ import { cleanRupeeInput, rupeesToPaise } from '../../components/seller/money';
 import { ReasonSheet } from '../../components/seller/ReasonSheet';
 import { Badge, Button, Card, Empty, Field, Input, Sheet } from '../../components/ui';
 import { get, patch, post } from '../../lib/api';
-import { DEFAULT_BID_LIMIT_PAISE, rupees, rupeesInput, timeAgo, TRUSTED_AFTER_ORDERS, TRUSTED_BID_LIMIT_PAISE } from '../../lib/format';
+import { rupees, rupeesInput, timeAgo } from '../../lib/format';
+import { usePolicyRules } from '../legal/rules';
 import { DELETED_USER, ErrorLine, isDeletedUser, phoneText, REFUND_UNSHIPPED_HINT, shouldClose, useAdminAction } from './shared';
 
 export interface AdminUser {
@@ -43,6 +44,8 @@ export function bidLimitLine(u: Pick<AdminUser, 'bidLimitPaise' | 'effectiveBidL
  */
 export function BidLimitSheet({ user, onClose, onDone }: { user: AdminUser; onClose: () => void; onDone: () => void }) {
   const act = useAdminAction(onDone);
+  /** The default / trusted limits the server enforces (env-configurable). */
+  const rules = usePolicyRules().raw;
   const [amount, setAmount] = useState(user.bidLimitPaise != null ? rupeesInput(user.bidLimitPaise) : '');
   const [busy, setBusy] = useState<'set' | 'clear' | null>(null);
   const paise = rupeesToPaise(amount);
@@ -67,11 +70,11 @@ export function BidLimitSheet({ user, onClose, onDone }: { user: AdminUser; onCl
         <div className="rounded-xl bg-panel-2 p-3 text-sm">
           <div className="font-semibold">{bidLimitLine(user)}</div>
           <p className="mt-1 text-xs text-muted">
-            Open bids plus paid, packed, shipped and disputed orders can’t go above the limit. Default: {rupees(DEFAULT_BID_LIMIT_PAISE)}, or {rupees(TRUSTED_BID_LIMIT_PAISE)} after {TRUSTED_AFTER_ORDERS} delivered orders.
+            Open bids plus paid, packed, shipped and disputed orders can’t go above the limit. Default: {rupees(rules.defaultBidLimitPaise)}, or {rupees(rules.trustedBidLimitPaise)} after {rules.trustedAfterOrders} delivered orders.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {[DEFAULT_BID_LIMIT_PAISE, TRUSTED_BID_LIMIT_PAISE, 2_50_000_00, 5_00_000_00].map((v) => (
+          {[...new Set([rules.defaultBidLimitPaise, rules.trustedBidLimitPaise, 2_50_000_00, 5_00_000_00])].map((v) => (
             <button key={v} type="button" aria-pressed={paise === v} onClick={() => setAmount(rupeesInput(v))}
               className={`rounded-xl px-3 py-2 text-sm font-bold ${paise === v ? 'bg-white text-black' : 'bg-panel-2 text-muted'}`}>
               {rupees(v)}
@@ -134,7 +137,9 @@ export function Users() {
               <Badge>Deleted</Badge>
               {u.sellerStatus && <Badge tone="brand">{u.sellerStatus}</Badge>}
             </div>
-            <div className="truncate text-muted">@{u.handle} · joined {timeAgo(u.createdAt)}</div>
+            <div className="truncate text-muted">
+              {[`@${u.handle}`, `joined ${timeAgo(u.createdAt)}`, u.deletedAt ? `deleted ${timeAgo(u.deletedAt)}` : null].filter(Boolean).join(' · ')}
+            </div>
           </div>
         </Card>
       ) : (

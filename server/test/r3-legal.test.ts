@@ -42,6 +42,10 @@ const PROD = {
   SUPPORT_EMAIL: CONFIGURED.supportEmail,
   GRIEVANCE_OFFICER_NAME: CONFIGURED.grievanceOfficer.name,
   GRIEVANCE_OFFICER_EMAIL: CONFIGURED.grievanceOfficer.email,
+  // Go-live kit: production also needs an SMS gateway for login codes (golive.test.ts covers the checks).
+  SMS_PROVIDER: 'msg91',
+  MSG91_AUTH_KEY: 'test-msg91-auth-key',
+  MSG91_OTP_TEMPLATE_ID: 'test-otp-template',
 };
 const problems = (env: Record<string, string | undefined>) => {
   try {
@@ -428,9 +432,11 @@ describe('legal and paperwork API (round 3 contracts 1-6)', () => {
       ],
       refunded: 100_00,
     });
+    // Round 5 B1: the receipt number is the order's serial (receipt_no), at least 6 digits.
+    const { receipt_no: receiptNo } = await one('SELECT receipt_no FROM orders WHERE id = $1', [order.id]);
     const expected = {
       orderId: order.id,
-      receiptNumber: `BOLI-R-${order.id.slice(0, 8).toUpperCase()}`,
+      receiptNumber: `BOLI-R-${String(receiptNo).padStart(6, '0')}`,
       issuedAt: '2025-01-15T10:00:00.000Z',
       status: 'delivered',
       platform: { companyLegalName: CONFIGURED.companyLegalName, companyAddress: CONFIGURED.companyAddress, gstin: CONFIGURED.gstin },
@@ -545,7 +551,8 @@ describe('legal and paperwork API (round 3 contracts 1-6)', () => {
     const total = (k: keyof (typeof orders)[number]) => orders.reduce((s, o) => s + (o[k] as number), 0);
     expect(r.body).toMatchObject({
       month: '2025-03',
-      statementNumber: `BOLI-S-202503-${seller.id.slice(0, 6).toUpperCase()}`,
+      // Round 5 B1: the seller's serial (seller_no), at least 5 digits.
+      statementNumber: `BOLI-S-202503-${String((await one('SELECT seller_no FROM sellers WHERE user_id = $1', [seller.id])).seller_no).padStart(5, '0')}`,
       seller: { legalName: 'Sana Shaikh', storeName: 'r3_stmt_seller store', gstin: '27ABCDE1234F1Z5', panMasked: 'BQRPS****K' },
       platform: { companyLegalName: CONFIGURED.companyLegalName, companyAddress: CONFIGURED.companyAddress, gstin: CONFIGURED.gstin },
       rates: { gstOnCommissionBps: 1800, tdsBps: 10 },

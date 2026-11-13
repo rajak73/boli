@@ -23,6 +23,8 @@ import { del, get, post } from '../../lib/api';
 import { rupees } from '../../lib/format';
 import { usePageTitle } from '../../lib/title';
 import { useLiveShow } from '../../lib/useLiveShow';
+import { useSocketPenalty } from '../../lib/useSocketPenalty';
+import { usePolicyRules } from '../legal/rules';
 
 const TIMER_CHOICES = [10, 15, 20, 30, 45, 60];
 
@@ -78,6 +80,10 @@ export function Studio() {
   const nav = useNavigate();
   const toast = useToast();
   const live = useLiveShow(id);
+  /** Refused for a while after flooding the server with events (round 5). */
+  const penalty = useSocketPenalty();
+  /** The dispatch deadline the server enforces (SHIP_WITHIN_HOURS is configurable). */
+  const shipWithin = usePolicyRules().shipWithinHours;
   const { ask, sheet: confirmSheet } = useConfirm();
   const [show, setShow] = useState<SellerShow | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -312,7 +318,7 @@ export function Studio() {
       title: 'End the show?',
       body: (
         <>
-          Buyers are told to expect shipping within 48 hours.
+          Buyers are told to expect shipping within {shipWithin} hours.
           {upNext.length > 0 && <> {upNext.length} item{upNext.length === 1 ? '' : 's'} in Up next won’t be auctioned.</>}
         </>
       ),
@@ -360,7 +366,16 @@ export function Studio() {
         )}
         {status === 'live' && !live.connected && (
           <div role="status" className="absolute inset-x-3 top-[calc(env(safe-area-inset-top)+6rem)] rounded-xl bg-bad/85 px-3 py-1.5 text-center text-xs font-semibold">
-            {live.everJoined ? 'Reconnecting… bids and chat will catch up' : 'Connecting to your show…'}
+            {penalty ? (
+              <>
+                <span aria-hidden="true">{penalty.text}</span>
+                <span className="sr-only">{penalty.announce}</span>
+              </>
+            ) : live.everJoined ? (
+              'Reconnecting… bids and chat will catch up'
+            ) : (
+              'Connecting to your show…'
+            )}
           </div>
         )}
         {status === 'live' && (
@@ -456,7 +471,7 @@ export function Studio() {
               <div className="text-4xl">🎉</div>
               <div className="mt-2 text-xl font-black">Show ended · {rupees(show.gmv)} sold</div>
               <p className="mt-1 text-sm text-muted">
-                {show.stoppedByAdmin ? 'This show was stopped by Boli Trust & Safety.' : `${show.buyers} buyer${show.buyers === 1 ? '' : 's'}. Pack and ship within 48 hours.`}
+                {show.stoppedByAdmin ? 'This show was stopped by Boli Trust & Safety.' : `${show.buyers} buyer${show.buyers === 1 ? '' : 's'}. Pack and ship within ${shipWithin} hours.`}
               </p>
               {summaryOf(show) && <ShowSummary summary={summaryOf(show)!} className="mt-4 text-left" />}
               <div className="mt-4 grid gap-2">

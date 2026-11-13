@@ -7,7 +7,7 @@ import { Badge, Button, Card, Empty, Field, Input, PageSpinner, Sheet, Tabs } fr
 import { useToast } from '../../components/toast';
 import { get, post } from '../../lib/api';
 import { rupees, timeAgo, when } from '../../lib/format';
-import { BankReveal, DELETED_USER, ErrorLine, isDeletedUser, phoneText, shouldClose, useAdminAction } from './shared';
+import { BankReveal, DELETED_USER, ErrorLine, isDeletedUser, shouldClose, useAdminAction, userPhoneText } from './shared';
 
 type WStatus = 'pending' | 'paid' | 'rejected' | 'cancelled';
 
@@ -60,7 +60,7 @@ export function Withdrawals() {
             <div className="min-w-0 text-sm">
               <div className="flex flex-wrap items-center gap-1.5 font-bold">
                 {isDeletedUser(w) ? DELETED_USER : w.handle ? `@${w.handle}` : `User ${w.userId.slice(0, 8)}`}
-                {phoneText(w.phone) ? <span className="font-normal text-muted">{phoneText(w.phone)}</span> : null}
+                {userPhoneText(w) ? <span className="font-normal text-muted">{userPhoneText(w)}</span> : null}
                 {w.banned && <Badge tone="bad">Banned</Badge>}
               </div>
               <div className="text-muted">Requested {timeAgo(w.createdAt)}</div>

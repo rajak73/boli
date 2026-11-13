@@ -12,7 +12,7 @@ import { moderateText } from '../lib/moderation.ts';
 import { badRequest, camel, conflict, notFound, uid } from '../lib/util.ts';
 import { createNotification, pushNotifications } from '../services/notifications.ts';
 import { loadOrder, markDelivered, refundOrder, transitionOrder } from '../services/orders.ts';
-import { isUniqueViolation, lockOrder, maskedAddress, requireStatus, sellerAddressMaskedSql, uploadUrl } from './route-utils.ts';
+import { isUniqueViolation, lockOrder, maskedAddress, receiptNumber, requireStatus, sellerAddressMaskedSql, uploadUrl } from './route-utils.ts';
 
 /** A review moves the seller's rating only for a real purchase: ₹200+ of items that spent a day in transit (FLOWS-14). */
 const RATED_MIN_ITEMS_PAISE = 200_00;
@@ -101,7 +101,7 @@ export function orderRoutes(ctx: Ctx) {
    */
   r.get('/:id/receipt', auth.requiredAllowBanned, async (req, res) => {
     const { rows } = await ctx.db.query(
-      `SELECT o.id, o.buyer_id, o.seller_id, o.status, o.paid_at, o.items_total_paise, o.shipping_paise, o.total_paise,
+      `SELECT o.id, o.receipt_no, o.buyer_id, o.seller_id, o.status, o.paid_at, o.items_total_paise, o.shipping_paise, o.total_paise,
               o.refunded_paise, o.shipping_address, b.name AS buyer_name, b.address AS buyer_address,
               s.store_name, s.legal_name, s.gstin, s.pickup_address, ${sellerAddressMaskedSql('o')} AS address_masked
        FROM orders o JOIN users b ON b.id = o.buyer_id JOIN sellers s ON s.user_id = o.seller_id
@@ -125,7 +125,7 @@ export function orderRoutes(ctx: Ctx) {
     const platform = ctx.config.platform;
     res.json({
       orderId: o.id,
-      receiptNumber: `BOLI-R-${String(o.id).slice(0, 8).toUpperCase()}`,
+      receiptNumber: receiptNumber(o.receipt_no),
       issuedAt: new Date(o.paid_at).toISOString(),
       status: o.status,
       platform: { companyLegalName: platform.companyLegalName, companyAddress: platform.companyAddress, gstin: platform.gstin },

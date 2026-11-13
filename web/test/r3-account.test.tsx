@@ -786,7 +786,9 @@ describe('full stack: receipt, statement, export, delete and the withdrawable am
   it('the buyer sees a receipt with the seller’s details and no phone numbers; another user gets "not found"', async () => {
     const { orderId } = await order('delivered', 'rohan_hw');
     await open(`/orders/${orderId}/receipt`, 'rohan_hw');
-    const doc = await screen.findByRole('article', { name: `Order receipt BOLI-R-${orderId.slice(0, 8).toUpperCase()}` }, { timeout: 10_000 });
+    // Round 5 B1: the receipt number is the serial orders.receipt_no (at least 6 digits), no longer the id prefix.
+    const { receipt_no } = (await db().query('SELECT receipt_no FROM orders WHERE id = $1', [orderId])).rows[0];
+    const doc = await screen.findByRole('article', { name: `Order receipt BOLI-R-${String(receipt_no).padStart(6, '0')}` }, { timeout: 10_000 });
     const rows = within(doc).getAllByRole('row').map((r) => r.textContent);
     expect(rows).toContain('1Charizard VMAX (PSA 10)Auction win₹500.00');
     expect(rows).toContain('Total paid₹579.00');
@@ -801,7 +803,9 @@ describe('full stack: receipt, statement, export, delete and the withdrawable am
   it('the seller’s statement for this month lists a released order, with the tax invoice block', async () => {
     const { orderId, sellerId } = await order('completed', 'priya_cards', true);
     await open('/seller/statements', 'card_wali');
-    const number = `BOLI-S-${istMonth().replace('-', '')}-${sellerId.slice(0, 6).toUpperCase()}`;
+    // Round 5 B1: the statement number ends with the serial sellers.seller_no (at least 5 digits), no longer the id prefix.
+    const { seller_no } = (await db().query('SELECT seller_no FROM sellers WHERE user_id = $1', [sellerId])).rows[0];
+    const number = `BOLI-S-${istMonth().replace('-', '')}-${String(seller_no).padStart(5, '0')}`;
     const doc = await screen.findByRole('article', { name: `Monthly statement ${number}` }, { timeout: 10_000 });
     const rows = within(doc).getAllByRole('row').map((r) => r.textContent ?? '');
     expect(rows.some((r) => r.startsWith(`#${orderId.slice(0, 8)}`) && r.endsWith('₹531.22'))).toBe(true);

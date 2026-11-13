@@ -464,7 +464,7 @@ describe('order detail', () => {
     const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13])], 'slab.png', { type: 'image/png' });
     fireEvent.change(screen.getByTestId('evidence-input'), { target: { files: [png] } });
     await waitFor(() => expect(within(sheet).getByRole('button', { name: 'Submit' }).hasAttribute('disabled')).toBe(false), { timeout: 10_000 });
-    expect(within(sheet).getByText('Photos (1/4)')).toBeTruthy();
+    expect(within(sheet).getByText('Photos (1/6)')).toBeTruthy(); // the server's maxEvidencePhotos (round 5: was a bundled 4)
     fireEvent.change(within(sheet).getByLabelText(/Unboxing video link/), { target: { value: 'drive.google.com/x' } });
     expect(within(sheet).getByText('Paste a link that starts with https://')).toBeTruthy();
     fireEvent.change(within(sheet).getByLabelText(/Unboxing video link/), { target: { value: 'https://drive.google.com/file/d/abc' } });

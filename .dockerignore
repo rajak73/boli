@@ -1,0 +1,22 @@
+**/node_modules
+**/dist
+.git
+.github
+.claude
+**/.claude
+docs
+coverage
+**/*.log
+**/.DS_Store
+# Tests aren't needed in the image.
+server/test
+web/test
+# Local data, uploads and secrets never go into an image.
+server/data
+server/uploads
+web/uploads
+deploy/production.env
+deploy/backups
+**/.env
+**/.env.*
+!**/.env.example

@@ -163,7 +163,8 @@ describe('serving the web build (F3 link previews, PROD-6, PROD-18)', () => {
     const missing = await a.call('GET', '/assets/VideoStage-oldhash.js', null, undefined, { headers: { accept: '*/*' } });
     expect(missing.status).toBe(404);
     expect(String(missing.headers['content-type'] ?? '')).not.toContain('text/html');
-    expect((await a.call('GET', '/robots.txt', null, undefined, { headers: html })).status).toBe(404);
+    // (Not /robots.txt: the server generates that one now, go-live kit G1.)
+    expect((await a.call('GET', '/no-such-file.txt', null, undefined, { headers: html })).status).toBe(404);
     const br = await a.call('GET', '/assets/index-abc123.js', null, undefined, { headers: { 'accept-encoding': 'gzip, deflate, br' } });
     expect(br.status).toBe(200);
     expect(br.headers['content-encoding']).toBe('br');

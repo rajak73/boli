@@ -84,7 +84,7 @@ describe('buyer order page reads the nested dispute (NEW low: evidence and refun
     const { orderId } = await disputedOrder('priya_cards', { status: 'refunded', orderStatus: 'delivered', refundPaise: 300_00, evidence: [photo] });
     await renderAt(`/orders/${orderId}`, 'priya_cards');
     expect(await screen.findByText(/Resolved: ₹300 refunded to your wallet/, {}, { timeout: 10_000 })).toBeTruthy();
-    const links = screen.getAllByRole('link', { name: 'Open evidence photo' });
+    const links = screen.getAllByRole('link', { name: 'Open evidence photo, opens in a new tab' });
     expect(links.map((a) => a.getAttribute('href'))).toEqual([photo]);
   });
 });

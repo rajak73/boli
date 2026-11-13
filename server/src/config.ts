@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { describeSms, smsFromEnv, type SmsConfig } from './services/sms.ts';
 
 /** The server/ package root (works from src/ and from the compiled dist/). */
 // (Not `new URL('..', import.meta.url)`: bundlers rewrite that pattern as an asset URL in browser-like test envs.)
@@ -141,6 +142,8 @@ export interface AppConfig {
   razorpay: { keyId?: string; keySecret?: string; webhookSecret?: string };
   /** Web push (VAPID). Push notifications are off unless VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are both set. */
   webPush?: WebPushConfig;
+  /** SMS gateway for login codes (SMS_PROVIDER, services/sms.ts). Required in production; dev mode never texts. */
+  sms?: SmsConfig;
   fees: {
     defaultCommissionBps: number; // 800 = 8%
     gstOnCommissionBps: number; // 1800 = 18%
@@ -281,7 +284,18 @@ function platformPlaceholders(p: PlatformInfo, missing: readonly string[]): stri
   return out;
 }
 
+/** The configuration, or a ConfigError that lists every problem. */
 export function loadConfig(overrides: Partial<AppConfig> = {}, env: Env = process.env): AppConfig {
+  const { config, problems } = inspectConfig(overrides, env);
+  if (problems.length) throw new ConfigError(problems);
+  return config;
+}
+
+/**
+ * The configuration and every problem with it, without throwing: the preflight CLI (cli/preflight.ts) prints them
+ * all and still checks the services that are configured. With problems, `config` is a best effort.
+ */
+export function inspectConfig(overrides: Partial<AppConfig> = {}, env: Env = process.env): { config: AppConfig; problems: string[] } {
   const problems: string[] = [];
   const num = (name: string, fallback: number): number => {
     const v = env[name];
@@ -344,6 +358,10 @@ export function loadConfig(overrides: Partial<AppConfig> = {}, env: Env = proces
     problems.push('Web push is half configured: set both VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY (npx web-push generate-vapid-keys), or neither');
   }
 
+  // Login codes by SMS (go-live kit G1): a named provider must be complete, and production must name one.
+  const smsEnv = smsFromEnv(env, { required: !devMode && !overrides.sms });
+  problems.push(...smsEnv.problems);
+
   // Who runs the marketplace (round 3): legal pages, receipts, statements. Dev gets obviously-unconfigured defaults.
   const supportEmail = str('SUPPORT_EMAIL') ?? DEV_PLATFORM.supportEmail;
   const platform: PlatformInfo = {
@@ -389,6 +407,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}, env: Env = proces
       webhookSecret: str('RAZORPAY_WEBHOOK_SECRET'),
     },
     webPush,
+    sms: smsEnv.sms,
     fees: {
       defaultCommissionBps: num('COMMISSION_BPS', 800),
       gstOnCommissionBps: num('GST_ON_COMMISSION_BPS', 1800),
@@ -465,6 +484,9 @@ export function loadConfig(overrides: Partial<AppConfig> = {}, env: Env = proces
     if (keyId && keySecret && !webhookSecret) {
       problems.push('RAZORPAY_WEBHOOK_SECRET is required when Razorpay keys are set (payments must be confirmed by webhook)');
     }
+    // RATE_LIMIT=0 is a test switch: it turns off the login-code, bid, upload and export limits that the site and its
+    // published rules (GET /api/platform) promise.
+    if (!config.rateLimit) problems.push('RATE_LIMIT=0 turns off every rate limit (login codes, uploads, exports): it is for tests only, remove it in production');
     if (!config.databaseUrl && env.ALLOW_PGLITE !== '1') {
       problems.push('DATABASE_URL is required in production (set ALLOW_PGLITE=1 only for a single-VM pilot with a persistent disk)');
     }
@@ -483,8 +505,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}, env: Env = proces
       }
     }
   }
-  if (problems.length) throw new ConfigError(problems);
-  return config;
+  return { config, problems };
 }
 
 /** One-line-per-setting summary for the boot log. Never prints secrets. */
@@ -503,6 +524,7 @@ export function describeConfig(c: AppConfig): string[] {
     `Video    : ${c.livekit.url && c.livekit.apiKey && c.livekit.apiSecret ? `LiveKit ${host(c.livekit.url)}` : 'not configured'}`,
     `Payments : ${c.razorpay.keyId && c.razorpay.keySecret ? 'Razorpay' : c.devTopups ? 'dev wallet (instant top-ups)' : 'not configured (top-ups disabled)'}`,
     `Push     : ${c.webPush ? `web push on (${c.webPush.subject})` : 'off (set VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY)'}`,
+    `SMS      : ${c.devOtp ? 'off (dev mode: fixed OTP, no texts)' : (describeSms(c.sms) ?? 'not configured (OTP logins are refused)')}`,
     `Web app  : ${c.webDistDir ?? 'not served (API only)'}`,
     `Proxy    : trust proxy = ${JSON.stringify(c.trustProxy)}`,
     `Operator : ${c.platform.companyLegalName}${c.platform.gstin ? ` (GSTIN ${c.platform.gstin})` : ''}; grievance officer ${c.platform.grievanceOfficer.name}`,

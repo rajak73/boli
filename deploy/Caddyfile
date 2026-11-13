@@ -1,0 +1,26 @@
+# Caddy gets and renews the HTTPS certificate (Let's Encrypt) and forwards everything to the app.
+# WebSockets (live bidding) pass through automatically. DOMAIN comes from ./deploy.sh.
+
+{$DOMAIN} {
+	encode zstd gzip
+
+	# Photos and evidence uploads; the app enforces its own per-file limits.
+	request_body {
+		max_size 25MB
+	}
+
+	reverse_proxy app:8080 {
+		health_uri /api/ready
+		health_interval 15s
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}
+
+# www.yourdomain -> yourdomain (needs a DNS record for www too; harmless without one).
+www.{$DOMAIN} {
+	redir https://{$DOMAIN}{uri} permanent
+}

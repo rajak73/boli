@@ -2,8 +2,10 @@
 // the legal pages quote them instead of hard-coded copies. Every value is read from the same config field or
 // constant the enforcing code uses, after env overrides, so a policy page and the behaviour can't drift apart.
 import { MAX_COMMISSION_BPS, MAX_EVIDENCE_PHOTOS, MAX_SHIPPING_FEE_PAISE, MAX_WITHDRAWAL_PAISE, type AppConfig } from '../config.ts';
+import { EXPORTS_PER_DAY } from './account.ts';
 import { bidLimitRules, TRUSTED_ORDER_MIN_PAISE } from './auction.ts';
 import { BANK_CHANGE_HOLD_HOURS } from './moderation.ts';
+import { ADDRESS_PHONE_CHANGES_PER_DAY } from './risk.ts';
 import { TOPUP_COOLING_DAYS } from './wallet.ts';
 
 /** All integers (config.ts policyProblems refuses to boot on a fractional value). */
@@ -39,6 +41,10 @@ export interface PlatformRules {
   maxEvidencePhotos: number;
   /** Payouts wait this long after the seller changes their bank account (moderation.ts). */
   bankChangeHoldHours: number;
+  /** "Download my data" exports per user per 24 hours (GET /api/me/export; round 5 B4). */
+  exportsPerDay: number;
+  /** Delivery-address phone changes per user per 24 hours (PATCH /api/me, services/risk.ts; round 5 B4). */
+  addressPhoneChangesPerDay: number;
 }
 
 export function platformRules(c: Pick<AppConfig, 'fees' | 'rules'>): PlatformRules {
@@ -65,5 +71,7 @@ export function platformRules(c: Pick<AppConfig, 'fees' | 'rules'>): PlatformRul
     maxShippingFeePaise: MAX_SHIPPING_FEE_PAISE,
     maxEvidencePhotos: MAX_EVIDENCE_PHOTOS,
     bankChangeHoldHours: BANK_CHANGE_HOLD_HOURS,
+    exportsPerDay: EXPORTS_PER_DAY,
+    addressPhoneChangesPerDay: ADDRESS_PHONE_CHANGES_PER_DAY,
   };
 }

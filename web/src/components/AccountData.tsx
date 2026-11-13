@@ -1,7 +1,7 @@
 // DPDP Act 2023 data rights in Me: "Download my data" (GET /api/me/export, a JSON file) and "Delete account"
 // (DELETE /api/me with { confirm: "DELETE" }). Deletion is refused with 409 ACCOUNT_BUSY while money or
 // orders are open; each reason comes with a link to the screen that fixes it.
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { api, ApiError, friendlyError, getText } from '../lib/api';
 import { useToast } from './toast';
@@ -109,13 +109,18 @@ export function DeleteAccountSheet({
   /** The server refused with 403 BANNED (suspended since this page loaded). */
   const [refusedBanned, setRefusedBanned] = useState(false);
 
-  useEffect(() => {
-    if (!open) return;
-    setTyped('');
-    setError(null);
-    setReasons(null);
-    setRefusedBanned(false);
-  }, [open]);
+  // Each opening starts clean. Reset while rendering the opening (not in an effect after it was painted), so the
+  // first frame never shows the last attempt: its typed DELETE (an armed button), its checklist or its error.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setTyped('');
+      setError(null);
+      setReasons(null);
+      setRefusedBanned(false);
+    }
+  }
 
   const ready = typed.trim().toUpperCase() === CONFIRM_WORD;
   const submit = async () => {

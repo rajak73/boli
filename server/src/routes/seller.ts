@@ -18,7 +18,8 @@ import { addStrike, rawSql, refundOrder, transitionOrder } from '../services/ord
 import { cancelScheduledShow, endShow, getOwnedShow, goLive, hostNote, liveBlockedUntilSql } from '../services/shows.ts';
 import { addressSchema } from './me.ts';
 import {
-  lockOrder, maskedAddress, OPEN_ORDER_STATUSES, ORDER_STATUSES, orderFees, refundable, requireStatus, sellerAddressMaskedSql, uploadUrl,
+  lockOrder, maskedAddress, OPEN_ORDER_STATUSES, ORDER_STATUSES, orderFees, refundable, requireStatus, sellerAddressMaskedSql, statementNumber,
+  uploadUrl,
 } from './route-utils.ts';
 
 const paise = z.number().int().min(0).max(10_000_000_00);
@@ -80,16 +81,27 @@ function lotPrices(l: LotDraft) {
 /**
  * The seller's legal name as on PAN / GST registration (a person or a business). Shown to buyers with the GSTIN and
  * the pickup city (E-Commerce Rules 2020), and printed on receipts and monthly statements.
+ * Round 5 B2: ZWNJ / ZWJ (U+200C / U+200D) are allowed too. Indian-language keyboards insert them to pick a letter
+ * form (Malayalam chillus, Devanagari half forms, Kannada and Telugu conjuncts), so names in those scripts need them.
+ * Trimming: at the start a joiner means nothing and is dropped; at the end only one that does NOT follow a combining
+ * mark is dropped. A final consonant + virama + ZWJ is an old-style Malayalam chillu (Arjun and Menon end in one), so
+ * that joiner is part of the spelling printed on receipts and statements. A name of joiners alone is then empty.
+ * Every other invisible or direction-changing character stays refused. The web's client-side check mirrors this.
  */
 const legalName = z
   .string({ error: 'Enter your legal name (as on PAN or GST registration)' })
-  .transform((s) => s.trim().replace(/\s+/g, ' '))
+  .transform((s) =>
+    s
+      .replace(/^[\s\u200C\u200D]+/u, '')
+      .replace(/(?:\s|(?<!\p{M})[\u200C\u200D])+$/u, '')
+      .replace(/\s+/g, ' '),
+  )
   .pipe(
     z
       .string()
       .min(2, 'Enter your legal name (as on PAN or GST registration)')
       .max(120, 'Legal name: at most 120 characters')
-      .regex(/^[\p{L}\p{M}\d .,&'()\/-]+$/u, 'Legal name: letters, digits, spaces and . , & \' ( ) / - only'),
+      .regex(/^[\p{L}\p{M}\d .,&'()\/\u200C\u200D-]+$/u, 'Legal name: letters, digits, spaces and . , & \' ( ) / - only'),
   );
 const bankAccount = z.string().regex(/^\d{9,18}$/, 'Bank account number: 9-18 digits');
 const bankAccountName = z.string().trim().min(2, 'Enter the account holder name as printed on the passbook').max(100);
@@ -212,26 +224,37 @@ export function sellerRoutes(ctx: Ctx) {
     // The full account number is needed to pay the seller. It is stored encrypted (AES-256-GCM, bound to this
     // seller) and only an audited admin action can reveal it; screens show the last 4 digits.
     const bankEnc = encryptField(ctx.config.dataEncryptionKey, body.bankAccount, sellerBankContext(userId));
-    const { rows } = await ctx.db.query(
-      `INSERT INTO sellers (user_id, store_name, bio, instagram, category, pan, gstin, bank_account_last4, bank_account_enc,
-                            bank_account_name, bank_ifsc, pickup_address, commission_bps, legal_name, seller_terms_version,
-                            seller_terms_accepted_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,now())
-       ON CONFLICT (user_id) DO UPDATE SET store_name=EXCLUDED.store_name, bio=EXCLUDED.bio, instagram=EXCLUDED.instagram,
-         category=EXCLUDED.category, pan=EXCLUDED.pan, gstin=EXCLUDED.gstin, bank_account_last4=EXCLUDED.bank_account_last4,
-         bank_account_enc=EXCLUDED.bank_account_enc, bank_account_name=EXCLUDED.bank_account_name, bank_ifsc=EXCLUDED.bank_ifsc,
-         pickup_address=EXCLUDED.pickup_address, legal_name=EXCLUDED.legal_name, seller_terms_version=EXCLUDED.seller_terms_version,
-         seller_terms_accepted_at=EXCLUDED.seller_terms_accepted_at, status='pending', review_note=NULL
-       WHERE sellers.status = 'rejected'
-       RETURNING status`,
-      [userId, body.storeName, body.bio, body.instagram, body.category, body.pan, body.gstin || null, body.bankAccount.slice(-4),
-        bankEnc, body.bankAccountName, body.bankIfsc, JSON.stringify(body.pickupAddress), ctx.config.fees.defaultCommissionBps,
-        body.legalName, body.acceptedSellerTermsVersion],
-    );
-    if (!rows[0]) {
-      const { rows: cur } = await ctx.db.query('SELECT status FROM sellers WHERE user_id = $1', [userId]);
-      throw conflict('ALREADY_APPLIED', `Application already ${cur[0]?.status ?? 'submitted'}`);
-    }
+    await ctx.db.tx(async (q) => {
+      // Round 5 B6: under the user's row lock, which account deletion takes too. A deletion that committed after
+      // the auth check is seen here (no pending application for an anonymised account); one that comes later waits
+      // for this application and then closes it with the rest of the seller account. A ban is re-checked the same way.
+      const { rows: me } = await q.query<{ deleted_at: string | null; banned: boolean }>(
+        'SELECT deleted_at, banned FROM users WHERE id = $1 FOR UPDATE',
+        [userId],
+      );
+      if (!me[0] || me[0].deleted_at) throw new HttpError(401, 'UNAUTHENTICATED', 'Please log in');
+      if (me[0].banned) throw new HttpError(403, 'BANNED', 'Your account is suspended');
+      const { rows } = await q.query(
+        `INSERT INTO sellers (user_id, store_name, bio, instagram, category, pan, gstin, bank_account_last4, bank_account_enc,
+                              bank_account_name, bank_ifsc, pickup_address, commission_bps, legal_name, seller_terms_version,
+                              seller_terms_accepted_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,now())
+         ON CONFLICT (user_id) DO UPDATE SET store_name=EXCLUDED.store_name, bio=EXCLUDED.bio, instagram=EXCLUDED.instagram,
+           category=EXCLUDED.category, pan=EXCLUDED.pan, gstin=EXCLUDED.gstin, bank_account_last4=EXCLUDED.bank_account_last4,
+           bank_account_enc=EXCLUDED.bank_account_enc, bank_account_name=EXCLUDED.bank_account_name, bank_ifsc=EXCLUDED.bank_ifsc,
+           pickup_address=EXCLUDED.pickup_address, legal_name=EXCLUDED.legal_name, seller_terms_version=EXCLUDED.seller_terms_version,
+           seller_terms_accepted_at=EXCLUDED.seller_terms_accepted_at, status='pending', review_note=NULL
+         WHERE sellers.status = 'rejected'
+         RETURNING status`,
+        [userId, body.storeName, body.bio, body.instagram, body.category, body.pan, body.gstin || null, body.bankAccount.slice(-4),
+          bankEnc, body.bankAccountName, body.bankIfsc, JSON.stringify(body.pickupAddress), ctx.config.fees.defaultCommissionBps,
+          body.legalName, body.acceptedSellerTermsVersion],
+      );
+      if (!rows[0]) {
+        const { rows: cur } = await q.query('SELECT status FROM sellers WHERE user_id = $1', [userId]);
+        throw conflict('ALREADY_APPLIED', `Application already ${cur[0]?.status ?? 'submitted'}`);
+      }
+    });
     res.json({ status: 'pending' });
   });
 
@@ -359,7 +382,7 @@ export function sellerRoutes(ctx: Ctx) {
     const inMonth = (col: string) =>
       `${col} >= ($2::date::timestamp AT TIME ZONE 'Asia/Kolkata') AND ${col} < (($2::date + interval '1 month') AT TIME ZONE 'Asia/Kolkata')`;
     const sellerId = req.user!.id;
-    const { rows: me } = await ctx.db.query('SELECT store_name, legal_name, gstin, pan FROM sellers WHERE user_id = $1', [sellerId]);
+    const { rows: me } = await ctx.db.query('SELECT store_name, legal_name, gstin, pan, seller_no FROM sellers WHERE user_id = $1', [sellerId]);
     if (!me[0]) throw notFound('Seller account');
     const { rows: orders } = await ctx.db.query(
       `SELECT o.id, o.completed_at, sh.title AS show_title, o.status, o.items_total_paise, o.shipping_paise, o.total_paise,
@@ -422,7 +445,7 @@ export function sellerRoutes(ctx: Ctx) {
     const pan = String(me[0].pan ?? '');
     res.json({
       month,
-      statementNumber: `BOLI-S-${month.replace('-', '')}-${sellerId.slice(0, 6).toUpperCase()}`,
+      statementNumber: statementNumber(month, me[0].seller_no),
       seller: {
         legalName: me[0].legal_name || me[0].store_name,
         storeName: me[0].store_name,

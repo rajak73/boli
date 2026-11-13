@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
-import { Badge, Button, Card, ConfirmSheet, Empty, ErrorState, Field, Input, PageSpinner, Select, Sheet, Spinner, Textarea, Thumb, TopBar } from '../components/ui';
+import { Badge, Button, Card, ConfirmSheet, Empty, ErrorState, Field, Input, NEW_TAB, PageSpinner, Select, Sheet, Spinner, Textarea, Thumb, TopBar } from '../components/ui';
 import { useToast } from '../components/toast';
 import { ApiError, friendlyError, get, post, uploadImage } from '../lib/api';
 import { ORDER_STATUS, plural, rupees, when } from '../lib/format';
 import { safeHref } from '../lib/links';
+import { usePolicyRules } from './legal/rules';
 
 const STEPS = [
   { key: 'paid', label: 'Paid', at: 'paidAt' },
@@ -15,7 +16,6 @@ const STEPS = [
 
 export const DISPUTE_MIN_CHARS = 10;
 export const DISPUTE_MAX_CHARS = 2000;
-export const MAX_EVIDENCE_PHOTOS = 4;
 
 type Load = { kind: 'loading' } | { kind: 'missing' } | { kind: 'error'; error: unknown } | { kind: 'ok' };
 
@@ -46,6 +46,7 @@ export function OrderDetail() {
   const [rateOpen, setRateOpen] = useState(false);
   const [confirm, setConfirm] = useState<'deliver' | 'cancel' | null>(null);
   const [busy, setBusy] = useState(false);
+  const rules = usePolicyRules();
 
   const load = useCallback(async () => {
     try {
@@ -152,7 +153,7 @@ export function OrderDetail() {
             {evidence.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {evidence.map((u) => (
-                  <a key={u} href={u} target="_blank" rel="noopener noreferrer" aria-label="Open evidence photo">
+                  <a key={u} href={u} target="_blank" rel="noopener noreferrer" aria-label={`Open evidence photo, ${NEW_TAB}`}>
                     <Thumb src={u} title="Evidence photo" className="size-16 rounded-lg" />
                   </a>
                 ))}
@@ -233,7 +234,7 @@ export function OrderDetail() {
         body={
           <>
             <p>Only confirm after you’ve opened the parcel and checked every item.</p>
-            <p>Boli pays the seller once the protection window ends. Something wrong later? You can still report a problem within 48 hours.</p>
+            <p>Boli pays the seller once the protection window ends. Something wrong later? You can still report a problem within {rules.disputeWindowHours} hours.</p>
           </>
         }
         confirmLabel="Yes, I received it"
@@ -317,6 +318,8 @@ export function DisputeSheet({ open, onClose, onSubmit, busy }: { open: boolean;
   const [details, setDetails] = useState('');
   const [video, setVideo] = useState('');
   const [photos, setPhotos] = useState<EvidencePhoto[]>([]);
+  /** As many as the server accepts (and the Refunds policy promises): GET /api/platform rules, else 6. */
+  const maxPhotos = usePolicyRules().raw.maxEvidencePhotos;
   const fileInput = useRef<HTMLInputElement>(null);
   const previews = useRef(new Set<string>());
 
@@ -338,9 +341,9 @@ export function DisputeSheet({ open, onClose, onSubmit, busy }: { open: boolean;
 
   const addFiles = async (files: FileList | null) => {
     if (!files?.length) return;
-    const room = MAX_EVIDENCE_PHOTOS - photos.length;
+    const room = maxPhotos - photos.length;
     const picked = [...files].slice(0, Math.max(0, room));
-    if (files.length > room) toast({ text: `You can attach up to ${MAX_EVIDENCE_PHOTOS} photos`, tone: 'info' });
+    if (files.length > room) toast({ text: `You can attach up to ${maxPhotos} photos`, tone: 'info' });
     const added: EvidencePhoto[] = picked.map((f, i) => {
       const preview = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(f) : '';
       if (preview) previews.current.add(preview);
@@ -396,7 +399,7 @@ export function DisputeSheet({ open, onClose, onSubmit, busy }: { open: boolean;
         </Field>
 
         <div>
-          <div className="mb-1.5 text-sm font-medium text-muted">Photos ({photos.length}/{MAX_EVIDENCE_PHOTOS})</div>
+          <div className="mb-1.5 text-sm font-medium text-muted">Photos ({photos.length}/{maxPhotos})</div>
           <div className="flex flex-wrap gap-2">
             {photos.map((p) => (
               <div key={p.key} className="relative size-20 overflow-hidden rounded-xl border border-line bg-panel-2">
@@ -417,7 +420,7 @@ export function DisputeSheet({ open, onClose, onSubmit, busy }: { open: boolean;
                 </button>
               </div>
             ))}
-            {photos.length < MAX_EVIDENCE_PHOTOS && (
+            {photos.length < maxPhotos && (
               <button
                 type="button"
                 onClick={() => fileInput.current?.click()}

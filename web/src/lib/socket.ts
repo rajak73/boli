@@ -54,6 +54,65 @@ export const SESSION_CHECK_EVENT = 'boli:session-check';
 
 let lastServerClose = 0;
 
+// ---------------------------------------------------------------- rate-limit penalty (round 5)
+// After a socket floods the server (MAX_RATE_STRIKES), the server closes it and then refuses that user's or IP's
+// handshakes for a penalty period with a RATE_LIMITED connect error carrying the wait. The client waits exactly that
+// long (instead of its usual 2-30 s refused-retry backoff) and the live screens say so.
+
+/** Used when a RATE_LIMITED refusal doesn't say how long to wait. */
+export const RATE_LIMIT_FALLBACK_SECONDS = 30;
+/** A wait longer than this is treated as this (a bad value must not leave the app offline for hours). */
+const RATE_LIMIT_MAX_SECONDS = 15 * 60;
+
+export interface SocketPenalty {
+  /** Epoch ms when the server will accept this user / IP again. */
+  until: number;
+  /** The whole wait the server gave, in seconds. */
+  seconds: number;
+}
+let penalty: SocketPenalty | null = null;
+const penaltyListeners = new Set<() => void>();
+
+function setPenalty(next: SocketPenalty | null) {
+  if (penalty === next) return;
+  penalty = next;
+  for (const fn of [...penaltyListeners]) fn();
+}
+
+/** The current reconnect penalty, or null (none, or it has run out). */
+export function socketPenalty(): SocketPenalty | null {
+  return penalty && penalty.until > Date.now() ? penalty : null;
+}
+
+/** Calls `fn` whenever a penalty starts or ends. Returns the unsubscribe function. */
+export function onSocketPenalty(fn: () => void): () => void {
+  penaltyListeners.add(fn);
+  return () => {
+    penaltyListeners.delete(fn);
+  };
+}
+
+/**
+ * The wait (whole seconds) of a RATE_LIMITED handshake refusal, or null for any other connect error. The server's
+ * error is `{ message: 'RATE_LIMITED', data: { code: 'RATE_LIMITED', retryAfterSeconds } }`; other spellings of the
+ * wait are accepted, and a refusal without one waits RATE_LIMIT_FALLBACK_SECONDS.
+ */
+export function rateLimitWait(err: unknown): number | null {
+  if (!err || typeof err !== 'object') return null;
+  const e = err as { message?: unknown; data?: unknown };
+  const data = (e.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>;
+  if (data.code !== 'RATE_LIMITED' && e.message !== 'RATE_LIMITED') return null;
+  const ms = typeof data.retryAfterMs === 'number' ? data.retryAfterMs / 1000 : undefined;
+  const raw = [data.retryAfterSeconds, data.retryAfter, ms].find((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+  return Math.min(RATE_LIMIT_MAX_SECONDS, Math.max(1, Math.ceil(raw ?? RATE_LIMIT_FALLBACK_SECONDS)));
+}
+
+/** "Too many requests. Reconnecting in 25 s" (null when there is no penalty). */
+export function penaltyText(p: SocketPenalty | null = socketPenalty(), now = Date.now()): string | null {
+  if (!p) return null;
+  return `Too many requests. Reconnecting in ${Math.max(1, Math.ceil((p.until - now) / 1000))} s`;
+}
+
 function askSessionCheck() {
   try {
     window.dispatchEvent(new Event(SESSION_CHECK_EVENT));
@@ -114,6 +173,7 @@ function create(): SocketLike {
     refusedAttempt = 0;
     if (refusedTimer) clearTimeout(refusedTimer);
     refusedTimer = null;
+    setPenalty(null);
     if (clockUsers > 0) scheduleConnectSyncs();
   });
   // The server closed this socket itself (a revoked session): socket.io won't reconnect by itself, so check the
@@ -128,8 +188,22 @@ function create(): SocketLike {
     else askSessionCheck();
   });
   // The server refused the handshake (middleware error): socket.io won't retry by itself.
-  s.on('connect_error', () => {
-    if (socket !== s || s.active !== false || refusedTimer) return;
+  s.on('connect_error', (err: unknown) => {
+    if (socket !== s || s.active !== false) return;
+    // Flooding penalty (round 5): the session is fine, so no /me check; reconnect once the server allows it.
+    const wait = rateLimitWait(err);
+    if (wait !== null) {
+      if (refusedTimer) clearTimeout(refusedTimer);
+      setPenalty({ until: Date.now() + wait * 1000, seconds: wait });
+      refusedTimer = setTimeout(() => {
+        refusedTimer = null;
+        if (socket === s && !s.connected) s.connect();
+        else setPenalty(null);
+      }, wait * 1000);
+      return;
+    }
+    setPenalty(null);
+    if (refusedTimer) return;
     try {
       window.dispatchEvent(new Event(SOCKET_REFUSED_EVENT));
     } catch {
@@ -169,6 +243,12 @@ export function subscribe<A extends any[] = any[]>(event: string, handler: (...a
 /** Re-handshakes with the token stored now (after login, logout, a 401 or a token change in another tab). */
 export function reconnectSocket() {
   if (!socket) return; // the first getSocket() will use the current token anyway
+  if (socketPenalty() && refusedTimer) {
+    // The server refuses this user / IP for now anyway: the penalty timer connects with the token stored then.
+    handshakeToken = tokenStore.get();
+    if (socket.connected) socket.disconnect();
+    return;
+  }
   if (refusedTimer) clearTimeout(refusedTimer);
   refusedTimer = null;
   refusedAttempt = 0;
@@ -189,6 +269,7 @@ export function setSocketFactory(next: SocketFactory | null) {
   if (refusedTimer) clearTimeout(refusedTimer);
   refusedTimer = null;
   refusedAttempt = 0;
+  setPenalty(null);
   socket?.disconnect();
   socket = null;
   handshakeToken = null;
@@ -203,7 +284,8 @@ type Ack<T> = { ok: true; data: T } | { ok: false; code: string; error: string; 
 
 export function emitAck<T = any>(event: string, payload: unknown, timeoutMs = 8000): Promise<T> {
   const s = getSocket();
-  if (!s.connected) return Promise.reject(new ApiError('You’re offline. Reconnecting…', 'OFFLINE', 0));
+  // Not sent at all (OFFLINE keeps a money action's requestId for the retry); during a flooding penalty, say why.
+  if (!s.connected) return Promise.reject(new ApiError(penaltyText() ?? 'You’re offline. Reconnecting…', 'OFFLINE', 0));
   return new Promise<T>((resolve, reject) => {
     // socket.timeout() also removes the packet from the send buffer when it fires.
     s.timeout(timeoutMs).emit(event, payload, (err: Error | null, res?: Ack<T>) => {

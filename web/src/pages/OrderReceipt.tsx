@@ -18,7 +18,7 @@ export interface ReceiptData {
   status: string;
   platform: { companyLegalName: string; companyAddress: string; gstin: string | null };
   seller: { legalName: string; storeName: string; gstin: string | null; address: DocAddress | null };
-  /** For the seller of an old or refunded-before-shipping order the address is minimised (round 4): `masked: true`. */
+  /** For the seller of an old or refunded order the address is minimised (round 4, routes/route-utils.ts): `masked: true`. */
   buyer: { name: string; address: (DocAddress & { masked?: boolean }) | null };
   items: { title: string; pricePaise: number; kind: 'auction' | 'buy_now' | string }[];
   itemsTotalPaise: number;
@@ -118,7 +118,7 @@ export function ReceiptDocument({ r }: { r: ReceiptData }) {
           <h2 className="text-lg font-black uppercase tracking-wide">Order receipt</h2>
           <dl className="mt-1 grid grid-cols-[auto_auto] justify-start gap-x-3 sm:justify-end">
             <dt className="text-neutral-500">Receipt no.</dt>
-            <dd className="font-mono font-semibold">{r.receiptNumber}</dd>
+            <dd className="font-mono font-semibold [overflow-wrap:anywhere]">{r.receiptNumber}</dd>
             <dt className="text-neutral-500">Date</dt>
             <dd>{dateIst(r.issuedAt)}</dd>
             <dt className="text-neutral-500">Order ID</dt>

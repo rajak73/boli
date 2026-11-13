@@ -375,11 +375,12 @@ describe('consent at sign-in', () => {
     stubSession(api, meAs({ sellerStatus: null }));
     const router = mount([{ path: '/login', element: <Login /> }, { path: '/', element: <div>home page</div> }], '/login');
 
-    const terms = screen.getByRole('link', { name: 'Terms of Use' });
+    const terms = screen.getByRole('link', { name: 'Terms of Use, opens in a new tab' });
     expect(terms.getAttribute('href')).toBe('/legal/terms');
     expect(terms.getAttribute('target')).toBe('_blank'); // a half-done OTP sign-in survives reading it
-    expect(screen.getByRole('link', { name: 'Privacy Policy' }).getAttribute('href')).toBe('/legal/privacy');
-    expect(text()).toContain('By continuing you confirm you are 18+ and agree to Boli’s Terms of Use and Privacy Policy.');
+    expect(screen.getByRole('link', { name: 'Privacy Policy, opens in a new tab' }).getAttribute('href')).toBe('/legal/privacy');
+    // Round 5: each link also says (to screen readers only) that it opens in a new tab.
+    expect(text()).toContain('By continuing you confirm you are 18+ and agree to Boli’s Terms of Use, opens in a new tab and Privacy Policy, opens in a new tab.');
 
     await otpFlow();
     await waitFor(() => expect(api.sent('POST', '/auth/otp/verify')).toHaveLength(1));
@@ -407,7 +408,7 @@ describe('consent at sign-in', () => {
     fireEvent.change(screen.getByLabelText('Mobile number'), { target: { value: '9000000002' } });
     fireEvent.click(screen.getByRole('button', { name: 'Get OTP' }));
     await screen.findByLabelText('6-digit OTP');
-    expect(screen.getByRole('link', { name: 'Terms of Use' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Terms of Use, opens in a new tab' })).toBeTruthy();
   });
 
   it('the in-room login sheet records consent the same way', async () => {
@@ -435,7 +436,7 @@ describe('consent at sign-in', () => {
       '/show/s-1',
     );
     const sheet = await screen.findByRole('dialog');
-    expect(within(sheet).getByRole('link', { name: 'Terms of Use' }).getAttribute('href')).toBe('/legal/terms');
+    expect(within(sheet).getByRole('link', { name: 'Terms of Use, opens in a new tab' }).getAttribute('href')).toBe('/legal/terms');
     await otpFlow(sheet);
     await waitFor(() => expect(api.sent('POST', '/auth/otp/verify')).toHaveLength(1));
     expect(api.sent('POST', '/auth/otp/verify')[0].body).toEqual({ phone: '9000000002', code: '123456', acceptedTermsVersion: '2026-11-13' });
@@ -480,10 +481,10 @@ describe('seller application: legal name and Seller Terms', () => {
     const router = renderAt([{ path: '/seller/apply', element: <SellerApply /> }, { path: '/seller', element: <div>seller home</div> }], '/seller/apply');
     await screen.findByRole('heading', { name: 'Sell on Boli' });
 
-    const terms = screen.getByRole('link', { name: 'Seller Terms' });
+    const terms = screen.getByRole('link', { name: 'Seller Terms, opens in a new tab' });
     expect(terms.getAttribute('href')).toBe('/legal/seller-terms');
     expect(terms.getAttribute('target')).toBe('_blank');
-    expect(screen.getByRole('link', { name: 'Prohibited Items Policy' }).getAttribute('href')).toBe('/legal/prohibited-items');
+    expect(screen.getByRole('link', { name: 'Prohibited Items Policy, opens in a new tab' }).getAttribute('href')).toBe('/legal/prohibited-items');
 
     fillApplication();
     fireEvent.click(screen.getByRole('button', { name: 'Submit application' }));

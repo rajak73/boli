@@ -7,7 +7,7 @@ import { downloadText, ordersToCsv } from '../../components/seller/csv';
 import { estimateSettlement } from '../../components/seller/money';
 import { ReasonSheet } from '../../components/seller/ReasonSheet';
 import { isMaskedAddress, MASKED_ADDRESS_NOTE, placeLine, shortId, type SellerOrder } from '../../components/seller/types';
-import { Badge, Button, Card, Empty, ErrorState, Field, Input, PageSpinner, Select, Sheet, Tabs, Textarea, Thumb, TopBar } from '../../components/ui';
+import { Badge, Button, Card, Empty, ErrorState, Field, Input, NEW_TAB, PageSpinner, Select, Sheet, Tabs, Textarea, Thumb, TopBar } from '../../components/ui';
 import { useToast } from '../../components/toast';
 import { get, patch, post, type ApiError } from '../../lib/api';
 import { ORDER_STATUS, rupees, when } from '../../lib/format';
@@ -362,7 +362,7 @@ function OrderCard({
           {evidence.length > 0 && (
             <div className="flex gap-2 overflow-x-auto">
               {evidence.map((url) => (
-                <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="shrink-0" aria-label="Open buyer photo">
+                <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="shrink-0" aria-label={`Open buyer photo, ${NEW_TAB}`}>
                   <img src={url} alt="Buyer evidence" className="size-16 rounded-lg object-cover" loading="lazy" />
                 </a>
               ))}

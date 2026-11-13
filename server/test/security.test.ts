@@ -33,6 +33,10 @@ describe('configuration fails closed (PROD-2, SECURITY-3, FLOWS-17, MONEY-6, PRO
     SUPPORT_EMAIL: 'support@boli.in',
     GRIEVANCE_OFFICER_NAME: 'Meera Rao',
     GRIEVANCE_OFFICER_EMAIL: 'grievance@boli.in',
+    // Go-live kit: production also needs an SMS gateway for login codes (golive.test.ts covers the checks).
+    SMS_PROVIDER: 'msg91',
+    MSG91_AUTH_KEY: 'test-msg91-auth-key',
+    MSG91_OTP_TEMPLATE_ID: 'test-otp-template',
   };
   const problems = (env: Record<string, string | undefined>) => {
     try {

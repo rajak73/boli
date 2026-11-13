@@ -85,6 +85,8 @@ describe('B1: GET /api/platform serves the rules as enforced', () => {
     'trustedAfterOrders', 'trustedOrderMinPaise', 'standardCommissionBps', 'gstOnCommissionBps', 'tdsBps',
     'maxCommissionBps', 'strikesToSuspend', 'strikeWindowDays', 'maxShippingFeePaise', 'maxEvidencePhotos',
     'bankChangeHoldHours',
+    // Round 5 B4.
+    'exportsPerDay', 'addressPhoneChangesPerDay',
   ];
 
   it('has exactly the contract keys, all integers, with the default values', async () => {
@@ -114,6 +116,8 @@ describe('B1: GET /api/platform serves the rules as enforced', () => {
       maxShippingFeePaise: 500_00,
       maxEvidencePhotos: 6,
       bankChangeHoldHours: 24,
+      exportsPerDay: 3,
+      addressPhoneChangesPerDay: 5,
     });
   });
 
@@ -323,7 +327,7 @@ describe('B5: sellers keep only name, city, state and pincode of finished orders
     await a?.close();
   });
 
-  it('refunded before shipping, or completed 30+ days ago: masked for the seller (list and receipt), full for buyer and admin', async () => {
+  it('refunded before shipping, refunded after shipping 30+ days ago, or completed 30+ days ago: masked for the seller (list and receipt), full for buyer and admin', async () => {
     const dada = await a.login('9000000001');
     const priya = await a.login('9000000003');
     const admin = await a.login('9999999999');
@@ -332,6 +336,8 @@ describe('B5: sellers keep only name, city, state and pincode of finished orders
     const o = (spec: Omit<OrderSpec, 'buyerId' | 'sellerId'>) => addOrder(a, { buyerId: priyaId, sellerId: dadaId, ...spec });
     const refundedUnshipped = await o({ status: 'refunded', refundedDaysAgo: 1 });
     const refundedShipped = await o({ status: 'refunded', shippedDaysAgo: 5, refundedDaysAgo: 1 });
+    // Round 5 review: a refund after shipping (a return) used to leave the full address with the seller forever.
+    const refundedShippedOld = await o({ status: 'refunded', shippedDaysAgo: 45, refundedDaysAgo: 31 });
     const oldCompleted = await o({ status: 'completed', shippedDaysAgo: 40, completedDaysAgo: 31 });
     const recentCompleted = await o({ status: 'completed', shippedDaysAgo: 35, completedDaysAgo: 29 });
     const open = await o({ status: 'paid' });
@@ -340,7 +346,7 @@ describe('B5: sellers keep only name, city, state and pincode of finished orders
     const list = await a.call('GET', '/api/seller/orders?limit=500', dada);
     expect(list.status).toBe(200);
     const byId = new Map<string, any>(list.body.map((x: any) => [x.id, x]));
-    for (const m of [refundedUnshipped, oldCompleted]) {
+    for (const m of [refundedUnshipped, refundedShippedOld, oldCompleted]) {
       expect(byId.get(m.orderId).shippingAddress).toEqual(masked);
       expect(JSON.stringify(byId.get(m.orderId))).not.toContain('9000000003');
       expect(JSON.stringify(byId.get(m.orderId))).not.toContain('4th Cross');
@@ -355,9 +361,10 @@ describe('B5: sellers keep only name, city, state and pincode of finished orders
     const receipt = async (orderId: string, token: string) => (await a.call('GET', `/api/orders/${orderId}/receipt`, token)).body;
     expect((await receipt(refundedUnshipped.orderId, dada)).buyer).toEqual({ name: 'Priya Nair', address: masked });
     expect((await receipt(oldCompleted.orderId, dada)).buyer.address).toEqual(masked);
+    expect((await receipt(refundedShippedOld.orderId, dada)).buyer.address).toEqual(masked);
     expect((await receipt(recentCompleted.orderId, dada)).buyer.address).toMatchObject({ line1: '12, 4th Cross, 2nd Main', city: 'Kochi' });
     for (const token of [priya, admin]) {
-      for (const id of [refundedUnshipped.orderId, oldCompleted.orderId]) {
+      for (const id of [refundedUnshipped.orderId, refundedShippedOld.orderId, oldCompleted.orderId]) {
         const r = await receipt(id, token);
         expect(r.buyer.address).toEqual({ line1: '12, 4th Cross, 2nd Main', city: 'Kochi', state: 'Kerala', pincode: '682016' });
       }

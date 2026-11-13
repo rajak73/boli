@@ -10,11 +10,13 @@ import { get, post, type ApiError } from '../../lib/api';
 import { rupees, timeAgo, when } from '../../lib/format';
 
 /**
- * A deleted (anonymised) account: the server sets phone to "deleted:<id>", handle to "deleted_<8>" and name to
- * "Deleted user" (round 3). `deletedAt` is used when a server sends it.
+ * A deleted (anonymised) account. The admin users and sellers lists say so with `deletedAt` (ISO or null, round 5);
+ * a payload without the key (an older server, or a list that doesn't send it) falls back to the placeholder the
+ * deletion leaves: phone "deleted:<id>" (handle "deleted_<8>", name "Deleted user", round 3).
  */
 export function isDeletedUser(u: { phone?: string | null; deletedAt?: string | null }): boolean {
-  return !!u.deletedAt || (typeof u.phone === 'string' && u.phone.startsWith('deleted:'));
+  if (u.deletedAt !== undefined) return typeof u.deletedAt === 'string' && u.deletedAt !== '';
+  return typeof u.phone === 'string' && u.phone.startsWith('deleted:');
 }
 
 /** "+91 98765 43210" for a real number; null for a deleted account's placeholder (never shown as a phone number). */
@@ -22,6 +24,10 @@ export function phoneText(phone: string | null | undefined): string | null {
   if (!phone || phone.startsWith('deleted:')) return null;
   return `+91 ${phone}`;
 }
+
+/** The phone line for a person in an admin list: none for a deleted account, whatever its phone field holds. */
+export const userPhoneText = (u: { phone?: string | null; deletedAt?: string | null }): string | null =>
+  isDeletedUser(u) ? null : phoneText(u.phone);
 
 export const DELETED_USER = 'Deleted user';
 

@@ -36,13 +36,23 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const nav = useNavigate();
   const timers = useRef(new Map<number, Timer>());
+  /** The list as of the latest push/dismiss (state lags until the next render): what is dropped is known at once. */
+  const list = useRef<Toast[]>([]);
 
-  const dismiss = useCallback((id: number) => {
+  const dropTimer = useCallback((id: number) => {
     const t = timers.current.get(id);
     if (t?.handle) clearTimeout(t.handle);
     timers.current.delete(id);
-    setToasts((xs) => xs.filter((x) => x.id !== id));
   }, []);
+
+  const dismiss = useCallback(
+    (id: number) => {
+      dropTimer(id);
+      list.current = list.current.filter((x) => x.id !== id);
+      setToasts(list.current);
+    },
+    [dropTimer],
+  );
 
   const arm = useCallback(
     (id: number, ms: number) => {
@@ -80,15 +90,19 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const push = useCallback(
     (t: Omit<Toast, 'id'>) => {
       const id = next++;
-      setToasts((xs) => {
-        // The same message twice in a row (e.g. several failed retries) shows once.
-        const rest = xs.filter((x) => !(x.text === t.text && x.tone === t.tone));
-        return [...rest.slice(-2), { ...t, id }];
-      });
+      const before = list.current;
+      // The same message twice in a row (e.g. several failed retries) shows once; at most 3 at a time.
+      const rest = before.filter((x) => !(x.text === t.text && x.tone === t.tone));
+      const after = [...rest.slice(-2), { ...t, id }];
+      // A toast pushed out this way leaves without dismiss(): its timer goes with it (a paused one has no pending
+      // timeout, so nothing else would ever remove its entry).
+      for (const x of before) if (!after.includes(x)) dropTimer(x.id);
+      list.current = after;
+      setToasts(after);
       timers.current.set(id, { handle: null, deadline: 0, remaining: 0, hover: false, focus: false });
       arm(id, toastMs(t));
     },
-    [arm],
+    [arm, dropTimer],
   );
 
   useEffect(() => {

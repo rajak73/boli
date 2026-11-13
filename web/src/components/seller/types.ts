@@ -57,8 +57,9 @@ export interface Address {
 }
 
 /**
- * A shipping address the server minimised for the seller (round 4, B5): an order refunded before it shipped, or one
- * completed more than 30 days ago, keeps only the name and the city, state and PIN code. No street, no phone.
+ * A shipping address the server minimised for the seller (round 4, B5): an order refunded before it shipped, one
+ * refunded after shipping more than 30 days ago, or one completed more than 30 days ago, keeps only the name and the
+ * city, state and PIN code. No street, no phone.
  */
 export interface MaskedAddress {
   name?: string | null;

@@ -38,17 +38,19 @@ export function requireStatus(o: { status: string }, allowed: readonly string[],
 }
 
 /**
- * Data minimisation (round 4 B5): how long after escrow release the seller still sees the buyer's full address
- * (a reprinted slip, a late courier query). The buyer and admins always see it.
+ * Data minimisation (round 4 B5): how long after escrow release (or after a refund of a shipped order) the seller
+ * still sees the buyer's full address (a reprinted slip, a late courier query). The buyer and admins always see it.
  */
 export const SELLER_ADDRESS_DAYS = 30;
 
 /**
  * SQL (for orders alias `o`): true when the seller should see only the buyer's name, city, state and pincode: the
- * order was refunded before it ever shipped, or it completed more than SELLER_ADDRESS_DAYS ago (database time).
+ * order was refunded before it ever shipped, it was refunded after shipping more than SELLER_ADDRESS_DAYS ago, or it
+ * completed more than SELLER_ADDRESS_DAYS ago (database time).
  */
 export const sellerAddressMaskedSql = (o = 'o') =>
-  `((${o}.status = 'refunded' AND ${o}.shipped_at IS NULL) OR (${o}.status = 'completed' AND ` +
+  `((${o}.status = 'refunded' AND (${o}.shipped_at IS NULL OR ` +
+  `COALESCE(${o}.refunded_at, ${o}.shipped_at) < now() - interval '${SELLER_ADDRESS_DAYS} days')) OR (${o}.status = 'completed' AND ` +
   `COALESCE(${o}.completed_at, ${o}.delivered_at, ${o}.created_at) < now() - interval '${SELLER_ADDRESS_DAYS} days'))`;
 
 /** What a seller keeps of a minimised address: { name, city, state, pincode, masked: true } (no street, no phone). */
@@ -57,6 +59,15 @@ export function maskedAddress(a: unknown) {
   const text = (k: string) => (typeof o[k] === 'string' ? (o[k] as string).trim() : '');
   return { name: text('name'), city: text('city'), state: text('state'), pincode: text('pincode'), masked: true as const };
 }
+
+/**
+ * Document numbers (round 5 B1), from the serials of migration 007 instead of id prefixes (which could collide):
+ * receipts "BOLI-R-" + orders.receipt_no, at least 6 digits (BOLI-R-000042, BOLI-R-1000000);
+ * statements "BOLI-S-<YYYYMM>-" + sellers.seller_no, at least 5 digits (BOLI-S-202611-00007).
+ */
+export const receiptNumber = (receiptNo: number | string) => `BOLI-R-${String(receiptNo).padStart(6, '0')}`;
+export const statementNumber = (month: string, sellerNo: number | string) =>
+  `BOLI-S-${month.replace('-', '')}-${String(sellerNo).padStart(5, '0')}`;
 
 /** Money still held in escrow for an order (total minus partial refunds). */
 export const refundable = (o: { total_paise: number; refunded_paise?: number | null }) => o.total_paise - (o.refunded_paise ?? 0);

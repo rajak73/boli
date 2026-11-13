@@ -78,3 +78,93 @@ jobs:
           SUPPORT_EMAIL: support@boli.in
           GRIEVANCE_OFFICER_NAME: CI Grievance Officer
           GRIEVANCE_OFFICER_EMAIL: grievance@boli.in
+          # ...and an SMS gateway for login codes (dummy values: migrating never sends a text).
+          SMS_PROVIDER: msg91
+          MSG91_AUTH_KEY: ci-dummy-msg91-auth-key
+          MSG91_OTP_TEMPLATE_ID: ci-dummy-template
+
+  container:
+    # The image exactly as deploy/docker-compose.yml runs it: build it, boot it in production mode against
+    # Postgres 16, then run the CLIs and the same smoke test deploy/deploy.sh runs against the live site.
+    name: Production container (build, boot, smoke test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: boli
+          POSTGRES_PASSWORD: boli
+          POSTGRES_DB: boli
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U boli -d boli"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image
+        run: docker build -t boli:ci .
+
+      - name: Write a production env file (CI-only values)
+        run: |
+          cat > ci.env <<'EOF'
+          NODE_ENV=production
+          PORT=8080
+          DATABASE_URL=postgres://boli:boli@localhost:5432/boli
+          PUBLIC_URL=http://localhost:8080
+          JWT_SECRET=ci-container-0123456789abcdef0123456789abcdef
+          DATA_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000
+          COMPANY_LEGAL_NAME=Boli CI Private Limited
+          COMPANY_ADDRESS=1 CI Road, Bengaluru, Karnataka 560001
+          SUPPORT_EMAIL=support@boli.in
+          SUPPORT_PHONE=+91 80 1234 5678
+          GRIEVANCE_OFFICER_NAME=CI Grievance Officer
+          GRIEVANCE_OFFICER_EMAIL=grievance@boli.in
+          SMS_PROVIDER=msg91
+          MSG91_AUTH_KEY=ci-dummy-key
+          MSG91_OTP_TEMPLATE_ID=ci-dummy-template
+          EOF
+
+      - name: Preflight check in the image (no server running yet)
+        run: docker run --rm --network host --env-file ci.env boli:ci npm run --silent preflight
+
+      - name: Boot it in production mode
+        run: |
+          docker run -d --name boli --network host --env-file ci.env boli:ci
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8080/api/ready > /dev/null; then echo "ready after ~$((i * 2)) s"; exit 0; fi
+            sleep 2
+          done
+          docker logs boli
+          exit 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Smoke test (the checks deploy.sh runs against the live site)
+        run: node scripts/smoke.mjs http://localhost:8080 --allow-http
+
+      - name: Admin CLI runs in the image
+        run: docker exec boli npm run --silent admin -- list
+
+      - name: Graceful stop releases the auction engine (a second container takes over)
+        run: |
+          docker stop -t 30 boli
+          docker run -d --name boli2 --network host --env-file ci.env boli:ci
+          for i in $(seq 1 45); do
+            if curl -fsS http://localhost:8080/api/ready > /dev/null; then echo "replacement ready after ~$((i * 2)) s"; exit 0; fi
+            sleep 2
+          done
+          docker logs boli2
+          exit 1
+
+      - name: Server logs
+        if: always()
+        run: |
+          docker logs boli 2>&1 | tail -60 || true
+          docker logs boli2 2>&1 | tail -60 || true

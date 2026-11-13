@@ -909,6 +909,10 @@ describe('full stack: rules, legal name, masked addresses, suspended accounts an
     return orderId;
   }
 
+  /** "Order receipt BOLI-R-000042": the receipt's accessible name (round 5 B1: the serial orders.receipt_no, not the id prefix). */
+  const receiptName = async (orderId: string) =>
+    `Order receipt BOLI-R-${String((await db().query('SELECT receipt_no FROM orders WHERE id = $1', [orderId])).rows[0].receipt_no).padStart(6, '0')}`;
+
   it('B1: GET /api/platform rules equal the bundled defaults (same server defaults), and a policy page follows the server', async () => {
     const res = await fetch('/api/platform');
     const body = await res.json();
@@ -961,28 +965,28 @@ describe('full stack: rules, legal name, masked addresses, suspended accounts an
     // From the order card to its receipt.
     const link = screen.getAllByRole('link', { name: `Order receipt for order ${orderId.slice(0, 8)}` })[0];
     fireEvent.click(link);
-    const doc = await screen.findByRole('article', { name: `Order receipt BOLI-R-${orderId.slice(0, 8).toUpperCase()}` }, T);
+    const doc = await screen.findByRole('article', { name: await receiptName(orderId) }, T);
     expect(doc.textContent).toMatch(/Priya NairKochi, Kerala 682001Full address hidden for privacy/);
     expect(doc.textContent).not.toMatch(/Lake View Road/);
     cleanup();
     localStorage.clear();
 
     await open(`/orders/${orderId}/receipt`, 'priya_cards');
-    const mine = await screen.findByRole('article', { name: `Order receipt BOLI-R-${orderId.slice(0, 8).toUpperCase()}` }, T);
+    const mine = await screen.findByRole('article', { name: await receiptName(orderId) }, T);
     expect(mine.textContent).toMatch(/7, Lake View Road/);
     expect(mine.textContent).not.toMatch(/hidden for privacy/);
     cleanup();
     localStorage.clear();
 
     await open(`/orders/${orderId}/receipt?from=admin`, 'boli_admin');
-    const adminCopy = await screen.findByRole('article', { name: `Order receipt BOLI-R-${orderId.slice(0, 8).toUpperCase()}` }, T);
+    const adminCopy = await screen.findByRole('article', { name: await receiptName(orderId) }, T);
     expect(adminCopy.textContent).toMatch(/7, Lake View Road/);
   });
 
   it('B9: a recent completed order keeps the full address for the seller', async () => {
     const orderId = await order('completed', 2);
     await open(`/orders/${orderId}/receipt?from=seller`, 'card_wali');
-    const doc = await screen.findByRole('article', { name: `Order receipt BOLI-R-${orderId.slice(0, 8).toUpperCase()}` }, T);
+    const doc = await screen.findByRole('article', { name: await receiptName(orderId) }, T);
     expect(doc.textContent).toMatch(/7, Lake View Road/);
   });
 

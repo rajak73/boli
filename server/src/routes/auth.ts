@@ -9,6 +9,7 @@ import { handleLooksLikePhone } from '../lib/moderation.ts';
 import { logError } from '../lib/observability.ts';
 import { tooMany, type LimitRule, type RateLimiter } from '../lib/ratelimit.ts';
 import { badRequest, HttpError, uid } from '../lib/util.ts';
+import { maskPhone, OTP_TTL_MINUTES, SmsError, type SmsSender } from '../services/sms.ts';
 
 /** Accepts autofilled formats: "98765 43210", "+91 98765-43210", "09876543210". */
 export const phoneSchema = z.preprocess(
@@ -66,16 +67,17 @@ function generateHandle() {
   }
 }
 
-/** True once a real SMS provider (MSG91 or similar, DLT-registered template) is wired into sendOtp. */
-const smsConfigured = () => false;
-
 function sameCode(a: string, b: string) {
   const ba = Buffer.from(a);
   const bb = Buffer.from(b);
   return ba.length === bb.length && timingSafeEqual(ba, bb);
 }
 
-export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter }) {
+/**
+ * `sms`: the gateway login codes go out through (app.ts builds it from config.sms). Without one, and outside dev
+ * mode, code requests are refused (production can't boot without one).
+ */
+export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter; sms?: SmsSender | null }) {
   const r = Router();
   const auth = authMiddleware(ctx);
   // Dev mode uses a fixed, public code and sends no SMS, so these limits only apply outside it.
@@ -98,23 +100,40 @@ export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter }) {
   r.post('/otp/request', async (req, res) => {
     const phone = phoneSchema.parse(req.body?.phone);
     enforce(REQUEST_RULES, req, phone);
-    if (!ctx.config.devOtp && !smsConfigured()) {
+    // Dev mode: the fixed DEV_OTP and no text. Everywhere else the code goes out by SMS (services/sms.ts).
+    const sms = ctx.config.devOtp ? null : (deps.sms ?? null);
+    if (!ctx.config.devOtp && !sms) {
       // Refuse before storing anything, so no unsent (guessable) codes exist.
       throw new HttpError(503, 'SMS_NOT_CONFIGURED', 'SMS provider not configured');
     }
     const fresh = ctx.config.devOtp ?? String(randomInt(100000, 1000000));
     // A resend keeps the current code and its attempt count (resending must not reset the brute-force
     // budget or invalidate the code the user is typing); a new code is issued only after expiry or lockout.
-    await ctx.db.query(
-      `INSERT INTO otp_codes (phone, code, expires_at, attempts) VALUES ($1, $2, now() + interval '5 minutes', 0)
+    // RETURNING gives the code that is stored now, which is the one to text.
+    const { rows } = await ctx.db.query<{ code: string }>(
+      `INSERT INTO otp_codes (phone, code, expires_at, attempts) VALUES ($1, $2, now() + interval '${OTP_TTL_MINUTES} minutes', 0)
        ON CONFLICT (phone) DO UPDATE SET
          code = CASE WHEN otp_codes.expires_at > now() AND otp_codes.attempts < ${MAX_ATTEMPTS} THEN otp_codes.code ELSE EXCLUDED.code END,
          attempts = CASE WHEN otp_codes.expires_at > now() AND otp_codes.attempts < ${MAX_ATTEMPTS} THEN otp_codes.attempts ELSE 0 END,
-         expires_at = EXCLUDED.expires_at`,
+         expires_at = EXCLUDED.expires_at
+       RETURNING code`,
       [phone, fresh],
     );
-    if (ctx.config.devOtp) console.log(`[auth] DEV OTP for ${phone}: ${ctx.config.devOtp}`);
-    // Production: send the stored code (re-read it: a resend keeps the existing one) through the SMS provider here.
+    if (sms) {
+      try {
+        await sms.sendOtp(phone, rows[0].code);
+      } catch (err) {
+        // The code never reaches a log or the answer (SmsError messages are scrubbed of it; anything else is
+        // reduced to its name). The stored code stays: after a timeout the text may still arrive, and the
+        // retry resends the same code.
+        const safe = err instanceof SmsError ? err : new Error(`SMS send failed (${(err as Error | null)?.name ?? 'unknown error'})`);
+        logError('auth', safe, { during: 'otp sms', provider: sms.provider, status: err instanceof SmsError ? err.status : undefined, phone: maskPhone(phone) });
+        const cooldown = REQUEST_RULES.find((rule) => rule.name === 'otp-req-phone-cooldown')!;
+        throw new HttpError(502, 'SMS_FAILED', "We couldn't send the code. Try again in a minute.", limitsOn() ? { retryAfterSeconds: cooldown.windowMs / 1000 } : undefined);
+      }
+    } else {
+      console.log(`[auth] DEV OTP for ${phone}: ${ctx.config.devOtp}`);
+    }
     res.json({ ok: true, devHint: ctx.config.devMode && ctx.config.devOtp ? `Dev mode: use ${ctx.config.devOtp}` : undefined });
   });
 

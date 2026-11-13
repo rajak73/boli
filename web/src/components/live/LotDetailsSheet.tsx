@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { get } from '../../lib/api';
 import { rupees, timeAgo } from '../../lib/format';
+import { usePolicyRule } from '../../lib/platform';
 import type { LotState, RecentBid } from '../../lib/useLiveShow';
 import { SaveLotButton } from '../SaveLotButton';
-import { Badge, Button, Sheet, Thumb } from '../ui';
+import { Badge, Button, NewTabNote, Sheet, Thumb } from '../ui';
 import { buyNowLeft, type ShowLot } from './types';
 
 const ZOOM = 2.5;
@@ -52,6 +53,7 @@ export function ZoomableImage({ src, alt, category }: { src: string; alt: string
         </button>
         <a href={src} target="_blank" rel="noreferrer" className="rounded-full bg-black/75 px-3 py-1.5 text-xs font-bold text-white">
           Full size
+          <NewTabNote />
         </a>
       </div>
     </div>
@@ -126,6 +128,8 @@ export function LotDetailsSheet({
   const finished = !!lot && (lot.status === 'sold' || lot.status === 'unsold');
   const fetched = useLotBids(open && lot && !isLive && lot.type !== 'buy_now' && (finished || lot.bidCount > 0) ? lot.id : null, open);
   const bids = isLive ? (liveLot.recentBids ?? []) : (fetched ?? []);
+  /** Late-bid protection as the server applies it (ANTI_SNIPE_MS is configurable). */
+  const snipe = usePolicyRule('antiSnipeSeconds');
   if (!lot) return null;
 
   const title = isLive ? liveLot.title : lot.title;
@@ -191,7 +195,7 @@ export function LotDetailsSheet({
           <p className="rounded-xl bg-panel-2 p-3 text-xs text-white/75">
             {sd
               ? 'Sudden death: no extra time. The highest bid when the timer hits 0 wins.'
-              : 'Late bids add time: a bid in the last 5 seconds resets the timer to 5 seconds.'}{' '}
+              : `Late bids add time: a bid in the last ${snipe} seconds resets the timer to ${snipe} seconds.`}{' '}
             Bids are binding; shipping is charged once per show.
           </p>
         )}

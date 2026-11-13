@@ -1,0 +1,53 @@
+# Boli production stack for one Linux server: the app + Caddy (automatic HTTPS).
+# Deploy and update with deploy/deploy.sh. It also writes deploy/.env (DOMAIN, taken from PUBLIC_URL in
+# production.env), which Docker Compose reads for every command, so day-to-day commands work as is:
+#   docker compose -f deploy/docker-compose.yml logs -f app | ps | restart app | exec app npm run admin -- list
+# Full guide: docs/GO-LIVE.md
+name: boli
+
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: boli:latest
+    env_file: production.env
+    restart: unless-stopped
+    # Live auctions run in exactly ONE process. Compose stops the old container before starting the new one,
+    # and the new server waits up to 30 s for the old one to release the auction engine.
+    stop_grace_period: 30s
+    volumes:
+      - uploads:/data/uploads
+    expose:
+      - "8080"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  caddy:
+    image: caddy:2.8
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?run deploy/deploy.sh once first (it writes deploy/.env with your domain)}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+volumes:
+  uploads:
+  caddy_data:
+  caddy_config:

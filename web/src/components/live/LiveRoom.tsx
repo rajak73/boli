@@ -7,6 +7,7 @@ import { plural, rating, rupees } from '../../lib/format';
 import { isUnknownOutcome, subscribe } from '../../lib/socket';
 import { usePageTitle } from '../../lib/title';
 import type { LiveShow, LotState } from '../../lib/useLiveShow';
+import { useSocketPenalty } from '../../lib/useSocketPenalty';
 import { Countdown, timeLeft } from '../Countdown';
 import { LazyVideoStage as VideoStage } from '../LazyVideoStage';
 import { usePushPrompt } from '../PushPrompt';
@@ -141,6 +142,9 @@ export function LiveRoom({
   const sessionUnreachable = !me && !authLoading && authError && !!tokenStore.get();
   const canBid = !!lot && !!me && !isHost && !topIsMe && live.connected && !closing;
   const showOffline = useDelayedFlag(!live.connected, live.everJoined ? 0 : 1500);
+  /** The server refuses this user / IP for a while after a flood of events (round 5): say so and how long. */
+  const penalty = useSocketPenalty();
+  const rateLimited = !!penalty && !live.connected;
 
   // Refs read by timers and socket handlers.
   const activeRef = useRef<LotState | null>(lot);
@@ -656,7 +660,7 @@ export function LiveRoom({
   else if (sessionUnreachable) bidLabel = 'Reconnecting…';
   else if (!me) bidLabel = `Log in to bid ${rupees(lot.minNextBid)}`;
   else if (topIsMe) bidLabel = 'You’re winning';
-  else if (!live.connected) bidLabel = live.everJoined ? 'Reconnecting…' : 'Connecting…';
+  else if (!live.connected) bidLabel = rateLimited ? `Reconnecting in ${penalty.secondsLeft} s` : live.everJoined ? 'Reconnecting…' : 'Connecting…';
   else if (closing) bidLabel = 'Closing…';
   else bidLabel = `Bid ${rupees(lot.minNextBid)}`;
   /** "+₹79 shipping once" under the amount until shipping for this show is paid (wave 2 C). */
@@ -712,9 +716,19 @@ export function LiveRoom({
             )}
           </div>
         </div>
-        {showOffline && (
+        {(showOffline || rateLimited) && (
           <div role="status" className="rounded-xl bg-bad-strong/90 px-3 py-2 text-center text-sm font-semibold">
-            {live.everJoined ? 'Reconnecting… bids are paused' : 'Connecting to the show…'}
+            {rateLimited ? (
+              <>
+                {/* The countdown ticks every second: screen readers hear the whole wait once instead. */}
+                <span aria-hidden="true">{penalty.text}</span>
+                <span className="sr-only">{penalty.announce}</span>
+              </>
+            ) : live.everJoined ? (
+              'Reconnecting… bids are paused'
+            ) : (
+              'Connecting to the show…'
+            )}
           </div>
         )}
         {live.pinned && (

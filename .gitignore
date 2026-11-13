@@ -11,3 +11,5 @@ server/uploads/
 web/uploads/
 coverage/
 *.tsbuildinfo
+deploy/production.env
+deploy/backups/

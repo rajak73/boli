@@ -29,8 +29,21 @@ const MAX_JOINED = 3;
  */
 const IDEMPOTENCY_TTL_MS = 10 * 60_000;
 const IDEMPOTENCY_MAX = 20_000;
-/** A socket that keeps ignoring rate limits is disconnected. */
+/** A socket that keeps ignoring rate limits is disconnected: this many refused events within RATE_STRIKE_WINDOW_MS. */
 const MAX_RATE_STRIKES = 60;
+/**
+ * Round 5: refusals older than this no longer count toward MAX_RATE_STRIKES (they used to count for the socket's
+ * whole life, so a fast bidder in a long show could reach the limit over hours and, with the penalty below, be
+ * locked out mid-auction). A flood reaches it in well under a second.
+ */
+const RATE_STRIKE_WINDOW_MS = 60_000;
+/**
+ * Round 5 B5: after that disconnect, the user (a guest: the IP) can't connect again for this long; the handshake is
+ * refused with a RATE_LIMITED connect error that says how many seconds are left.
+ */
+export const RATE_PENALTY_MS = 60_000;
+/** Penalties remembered at once (each needs a connection that flooded; this only bounds a key-rotation attack). */
+const MAX_PENALTIES = 50_000;
 /** Live reactions (wave 2 H): the only emoji accepted. */
 export const REACTION_EMOJI = ['🔥', '😍', '👏', '😮', '💸'] as const;
 /** One reaction per person per this long. */
@@ -119,6 +132,35 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
   const results = new Map<string, { at: number; p: Promise<unknown> }>();
   /** showId -> host (seller) user id, learned on show:join, so the host's own tabs aren't counted as viewers. */
   const hostOf = new Map<string, string>();
+  /**
+   * Round 5 B5: who may not connect again yet (RATE_PENALTY_MS after a flood disconnect), as key -> until (ctx.clock).
+   * Keyed by user for a signed-in socket and by IP only for a guest: many people share one carrier IP (CGNAT), so
+   * one flooding account must not lock out everyone behind its address.
+   */
+  const penalties = new Map<string, number>();
+  const penaltyKey = (userId: string | undefined, ip: string | undefined) => (userId ? `u:${userId}` : ip ? `ip:${ip}` : null);
+  const penaltyLeftMs = (key: string | null): number => {
+    const until = key ? penalties.get(key) : undefined;
+    if (until === undefined) return 0;
+    const left = until - ctx.clock();
+    if (left > 0) return left;
+    penalties.delete(key!);
+    return 0;
+  };
+  const penalize = (key: string | null) => {
+    if (!key) return; // a guest without a known address: nothing to key the penalty on
+    if (penalties.size >= MAX_PENALTIES) {
+      const now = ctx.clock();
+      for (const [k, until] of penalties) if (until <= now) penalties.delete(k);
+      // Still full (a key-rotation flood): forget the oldest entries rather than grow without bound.
+      for (const k of penalties.keys()) {
+        if (penalties.size < MAX_PENALTIES * 0.9) break;
+        penalties.delete(k);
+      }
+    }
+    penalties.delete(key); // re-insert: Map order stays "oldest first" for the eviction above
+    penalties.set(key, ctx.clock() + RATE_PENALTY_MS);
+  };
   let draining = false;
 
   const viewerCount = (showId: string): number => {
@@ -193,6 +235,8 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
     for (const [k, v] of results) if (now - v.at >= IDEMPOTENCY_TTL_MS) results.delete(k);
     for (const [k, t] of lastChatAt) if (now - t > 60_000) lastChatAt.delete(k);
     for (const [k, t] of lastReactionAt) if (now - t > 60_000) lastReactionAt.delete(k);
+    const clockNow = ctx.clock();
+    for (const [k, until] of penalties) if (until <= clockNow) penalties.delete(k);
   }, 60_000);
   sweeper.unref?.();
 
@@ -209,7 +253,16 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
   io.use((socket, next) => {
     // Never let this reject: socket.io ignores a middleware's promise, so a DB error here would crash the process.
     authenticate(socket).then(
-      () => next(),
+      () => {
+        // Round 5 B5: still serving a flood penalty? Say so, and for how long, instead of letting it in.
+        const user = socket.data.user as SocketUser | undefined;
+        const left = penaltyLeftMs(penaltyKey(user?.id, clientIp(socket.request, opts.trustProxy)));
+        if (left <= 0) return next();
+        const seconds = Math.ceil(left / 1000);
+        const e = new Error('RATE_LIMITED') as Error & { data?: unknown };
+        e.data = { code: 'RATE_LIMITED', error: `Too many requests. Try again in ${seconds} s.`, retryAfterSeconds: seconds, retry: true };
+        next(e);
+      },
       (err) => {
         logError('socket', err, { socket: socket.id, during: 'auth lookup' });
         const e = new Error('AUTH_UNAVAILABLE') as Error & { data?: unknown };
@@ -293,6 +346,8 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
       ctx.config.rules.socketEventsPerWindow / ctx.config.rules.socketWindowMs,
     );
     let strikes = 0;
+    /** When the current strike window started (ctx.clock). */
+    let strikesSince = 0;
 
     /** The signed-in user, once the post-join re-check confirmed the identity is still valid (B6). */
     const requireUser = async (): Promise<SocketUser> => {
@@ -306,13 +361,15 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
     };
     /**
      * Round 4 B4: a LINKED_ACCOUNT refusal is counted (risk_events) so repeated ones alert the admins. Recorded after
-     * the refused transaction, never holding up the reply.
+     * the refused transaction, never holding up the reply. `fresh` false: a repeat of a request (same requestId) that
+     * joined the attempt still in flight (idempotent below); that attempt is counted once, by its first copy (round 5
+     * review: a retried tap counted twice or three times and could alert the admins on its own).
      */
-    const watchLinked = async <T>(userId: string, lotId: string, work: Promise<T>): Promise<T> => {
+    const watchLinked = async <T>(userId: string, lotId: string, work: Promise<T>, fresh = true): Promise<T> => {
       try {
         return await work;
       } catch (err) {
-        if (err instanceof BidError && err.code === 'LINKED_ACCOUNT') {
+        if (fresh && err instanceof BidError && err.code === 'LINKED_ACCOUNT') {
           recordLinkedAccountRefusal(ctx, userId, lotId).catch((e) =>
             logError('socket', e, { socket: socket.id, user: userId, during: 'linked-account refusal record' }),
           );
@@ -343,7 +400,15 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
         const context: ErrorContext = { socket: socket.id, user: user?.id, event };
         const reply = toAck(rawAck, context);
         if (!limiter.take(cost)) {
-          if (++strikes >= MAX_RATE_STRIKES) socket.disconnect(true);
+          const now = ctx.clock();
+          if (now - strikesSince > RATE_STRIKE_WINDOW_MS) {
+            strikes = 0;
+            strikesSince = now;
+          }
+          if (++strikes >= MAX_RATE_STRIKES) {
+            penalize(penaltyKey(user?.id, ip)); // round 5 B5: no reconnect for RATE_PENALTY_MS
+            socket.disconnect(true);
+          }
           return reply({ ok: false, code: 'RATE_LIMITED', error: 'Slow down a little' });
         }
         const parsed = schema.safeParse(raw);
@@ -449,8 +514,8 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
     on('bid:place', schemas['bid:place'], async ({ lotId, amount, requestId }, reply) => {
       const u = await requireUser();
       requireOpen();
-      const { p } = idempotent(`bid:${u.id}:${requestId}`, () => ctx.engine.placeBid(u.id, lotId, amount, { ...meta, requestId }));
-      reply({ ok: true, data: await watchLinked(u.id, lotId, p) });
+      const { p, fresh } = idempotent(`bid:${u.id}:${requestId}`, () => ctx.engine.placeBid(u.id, lotId, amount, { ...meta, requestId }));
+      reply({ ok: true, data: await watchLinked(u.id, lotId, p, fresh) });
     });
 
     on('buynow:purchase', schemas['buynow:purchase'], async ({ lotId, qty, expectedPricePaise, requestId }, reply) => {
@@ -462,7 +527,7 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
       const { p, fresh } = idempotent(`buy:${u.id}:${requestId}`, () =>
         ctx.engine.buyNow(u.id, lotId, qty, expectedPricePaise, { ...meta, requestId }),
       );
-      const out = await watchLinked(u.id, lotId, p);
+      const out = await watchLinked(u.id, lotId, p, fresh);
       reply({ ok: true, data: out });
       // Announce after acking: a chat hiccup must never turn a completed purchase into an error.
       if (fresh && !out.replay) {
