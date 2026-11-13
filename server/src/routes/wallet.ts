@@ -14,7 +14,7 @@ import {
   verifyCheckoutSignature,
   verifyWebhookSignature,
 } from '../services/payments.ts';
-import { creditTopup, walletSummary } from '../services/wallet.ts';
+import { creditTopup, walletSummary, withdrawableBalance } from '../services/wallet.ts';
 
 const provider = (ctx: Ctx) => (razorpayEnabled(ctx.config) ? 'razorpay' : ctx.config.devTopups ? 'dev' : 'none');
 
@@ -24,7 +24,17 @@ export function walletRoutes(ctx: Ctx, deps: { limiter: RateLimiter }) {
 
   // A banned user can still see their balance (restricted session, MONEY-11) so they can withdraw it.
   r.get('/', auth.requiredAllowBanned, async (req, res) => {
-    const summary = await walletSummary(ctx.db, req.user!.id);
+    // The same computation a withdrawal request is checked against (withdrawals.ts), so the Withdraw sheet can
+    // show the right maximum before the first refusal: top-ups from the last 7 days are cooling.
+    const w = await withdrawableBalance(ctx.db, req.user!.id);
+    const summary = {
+      balance: w.balance,
+      held: w.held,
+      available: w.available,
+      withdrawablePaise: w.withdrawable,
+      coolingPaise: w.coolingPaise,
+      nextReleaseAt: w.nextReleaseAt,
+    };
     // Order rows say which show (and store) they were for (BUYER_UX-15).
     const { rows } = await ctx.db.query(
       `SELECT e.amount_paise, e.created_at, t.kind, t.ref_type, t.ref_id, t.memo,
@@ -61,7 +71,12 @@ export function walletRoutes(ctx: Ctx, deps: { limiter: RateLimiter }) {
       { enabled: () => ctx.config.rateLimit },
     ),
     async (req, res) => {
-      const amountPaise = z.number().int().min(100_00).max(100_000_00).parse(req.body?.amountPaise);
+      const amountPaise = z
+        .number({ message: 'Enter the amount to add' })
+        .int('Enter a whole rupee amount')
+        .min(100_00, `You can add at least ${rupees(100_00)}`)
+        .max(100_000_00, `You can add up to ${rupees(100_000_00)} at a time`)
+        .parse(req.body?.amountPaise);
       const id = uid();
       if (razorpayEnabled(ctx.config)) {
         const order = await createRazorpayOrder(ctx.config, amountPaise, id);
@@ -138,6 +153,22 @@ async function alertAdmins(ctx: Ctx, title: string, body: string) {
   for (const a of rows) await notify(ctx.db, ctx.emit, a.id, { kind: 'ops_alert', title, body, link: '/admin' });
 }
 
+/**
+ * A gateway payment that lands after its owner deleted the account (the checkout was opened more than an hour
+ * before the deletion, so DELETE /api/me didn't wait for it): the money is booked to the anonymised wallet, which
+ * nobody can sign in to any more. Ops must refund it to the payer from the Razorpay dashboard (the refund webhook
+ * then takes it back out of the wallet).
+ */
+async function alertIfDeleted(ctx: Ctx, t: { id: string; user_id: string; amount_paise: number }) {
+  const { rows } = await ctx.db.query('SELECT 1 FROM users WHERE id = $1 AND deleted_at IS NOT NULL', [t.user_id]);
+  if (!rows[0]) return;
+  await alertAdmins(
+    ctx,
+    'Top-up paid for a deleted account',
+    `Top-up ${t.id.slice(0, 8)} (${rupees(t.amount_paise)}) was paid after its owner deleted their account. Refund it to the payer from the Razorpay dashboard.`,
+  );
+}
+
 async function findTopup(ctx: Ctx, orderId?: string, paymentId?: string) {
   if (!orderId && !paymentId) return null;
   const { rows } = await ctx.db.query(
@@ -202,7 +233,10 @@ export async function handleRazorpayEvent(ctx: Ctx, event: RzpEvent) {
         await alertAdmins(ctx, 'Top-up amount mismatch', `Top-up ${t.id.slice(0, 8)}: paid ${amount} paise, expected ${t.amount_paise}. Not credited.`);
         return;
       }
-      if (await ctx.db.tx((q) => creditTopup(q, t.id, payment?.id ?? null))) ctx.emit.toUser(t.user_id, 'wallet:changed', {});
+      if (await ctx.db.tx((q) => creditTopup(q, t.id, payment?.id ?? null))) {
+        ctx.emit.toUser(t.user_id, 'wallet:changed', {});
+        await alertIfDeleted(ctx, t);
+      }
       return;
     }
     // The reversal is taken when the refund is created (so the money can't be spent while it is on its way

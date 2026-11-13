@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
+import { ConsentLine } from '../components/ConsentLine';
 import { Button, Input, PageSpinner } from '../components/ui';
 import { useToast } from '../components/toast';
 import { ApiError, friendlyError, post, tokenStore } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { isIndianMobile, normalizeIndianPhone } from '../lib/format';
 import { safeInternalPath } from '../lib/links';
+import { TERMS_VERSION } from '../lib/platform';
 import { usePageTitle } from '../lib/title';
 
 /** Seconds before "Resend OTP" unlocks (matches the server's per-phone cooldown). */
@@ -66,7 +68,7 @@ export function Login() {
   const verify = async () => {
     setBusy(true);
     try {
-      const r = await post<{ token: string }>('/auth/otp/verify', { phone, code });
+      const r = await post<{ token: string }>('/auth/otp/verify', { phone, code, acceptedTermsVersion: TERMS_VERSION });
       const m = await login(r.token);
       nav(m && !m.onboarded ? `/onboarding?next=${encodeURIComponent(next)}` : next, { replace: true });
     } catch (e) {
@@ -149,7 +151,7 @@ export function Login() {
           </div>
         </form>
       )}
-      <p className="mt-10 text-center text-xs text-muted">By continuing you confirm you are 18+ and agree to Boli’s Terms & buyer protection policy.</p>
+      <ConsentLine className="mt-10" />
     </div>
   );
 }

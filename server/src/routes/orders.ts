@@ -8,7 +8,7 @@ import { z } from 'zod';
 import type { Ctx } from '../context.ts';
 import { authMiddleware } from '../lib/auth.ts';
 import { moderateText } from '../lib/moderation.ts';
-import { badRequest, camel, conflict, forbidden, uid } from '../lib/util.ts';
+import { badRequest, camel, conflict, forbidden, notFound, uid } from '../lib/util.ts';
 import { createNotification, pushNotifications } from '../services/notifications.ts';
 import { loadOrder, markDelivered, refundOrder, transitionOrder } from '../services/orders.ts';
 import { isUniqueViolation, lockOrder, requireStatus, uploadUrl } from './route-utils.ts';
@@ -26,6 +26,17 @@ const BUYER_ORDER_FIELDS = [
   'cancel_reason', 'cancelled_by', 'dispute_id', 'dispute_status', 'dispute_reason', 'dispute_details', 'review_rating',
 ] as const;
 const BUYER_ITEM_FIELDS = ['id', 'lot_id', 'title', 'image_url', 'price_paise', 'kind', 'created_at'] as const;
+
+/**
+ * A postal address for paperwork: street, city, state and pincode only. Stored addresses also carry a contact name
+ * and phone number for the courier; receipts never show a phone number (round 3, contract 5).
+ */
+function postalAddress(a: unknown) {
+  const o = (a && typeof a === 'object' ? a : {}) as Record<string, unknown>;
+  const text = (k: string) => (typeof o[k] === 'string' ? (o[k] as string).trim() : '');
+  const line2 = text('line2');
+  return { line1: text('line1'), ...(line2 ? { line2 } : {}), city: text('city'), state: text('state'), pincode: text('pincode') };
+}
 
 function pick(row: Record<string, unknown>, keys: readonly string[]) {
   const out: Record<string, unknown> = {};
@@ -80,6 +91,54 @@ export function orderRoutes(ctx: Ctx) {
 
   r.get('/:id', auth.requiredAllowBanned, async (req, res) => {
     res.json(await buyerOrder(paramId(req), req.user!.id));
+  });
+
+  /**
+   * Order receipt (round 3, contract 5): not a tax invoice. Prices are GST-inclusive and a GST-registered seller puts
+   * their own tax invoice in the parcel. For the buyer, the order's seller and admins; anyone else gets a 404 (the
+   * order's existence is not confirmed). Seller: legal name, GSTIN and pickup address; buyer: the name and address
+   * the order shipped to. No phone numbers anywhere.
+   */
+  r.get('/:id/receipt', auth.requiredAllowBanned, async (req, res) => {
+    const { rows } = await ctx.db.query(
+      `SELECT o.id, o.buyer_id, o.seller_id, o.status, o.paid_at, o.items_total_paise, o.shipping_paise, o.total_paise,
+              o.refunded_paise, o.shipping_address, b.name AS buyer_name, b.address AS buyer_address,
+              s.store_name, s.legal_name, s.gstin, s.pickup_address
+       FROM orders o JOIN users b ON b.id = o.buyer_id JOIN sellers s ON s.user_id = o.seller_id
+       WHERE o.id = $1`,
+      [paramId(req)],
+    );
+    const o = rows[0];
+    const me = req.user!;
+    if (!o || (o.buyer_id !== me.id && o.seller_id !== me.id && !me.isAdmin)) throw notFound('Order');
+    const { rows: items } = await ctx.db.query<{ title: string; price_paise: number; kind: 'auction' | 'buy_now' }>(
+      'SELECT title, price_paise, kind FROM order_items WHERE order_id = $1 ORDER BY created_at, id',
+      [o.id],
+    );
+    // The address the parcel went to, as captured when the order was placed (the profile address only for old rows).
+    const shipTo = o.shipping_address ?? o.buyer_address;
+    const shipToName = typeof shipTo?.name === 'string' && shipTo.name.trim() ? shipTo.name.trim() : null;
+    const platform = ctx.config.platform;
+    res.json({
+      orderId: o.id,
+      receiptNumber: `BOLI-R-${String(o.id).slice(0, 8).toUpperCase()}`,
+      issuedAt: new Date(o.paid_at).toISOString(),
+      status: o.status,
+      platform: { companyLegalName: platform.companyLegalName, companyAddress: platform.companyAddress, gstin: platform.gstin },
+      seller: {
+        legalName: o.legal_name || o.store_name,
+        storeName: o.store_name,
+        gstin: o.gstin || null,
+        address: postalAddress(o.pickup_address),
+      },
+      buyer: { name: shipToName ?? o.buyer_name ?? '', address: postalAddress(shipTo) },
+      items: items.map((i) => ({ title: i.title, pricePaise: i.price_paise, kind: i.kind })),
+      itemsTotalPaise: o.items_total_paise,
+      shippingPaise: o.shipping_paise,
+      totalPaise: o.total_paise,
+      refundedPaise: o.refunded_paise ?? 0,
+      paidVia: 'wallet',
+    });
   });
 
   r.post('/:id/confirm-delivery', auth.requiredAllowBanned, async (req, res) => {

@@ -3,6 +3,7 @@
 // shows or lots or go live. Every order change locks the order row and goes through the order state machine.
 import { Router } from 'express';
 import { z } from 'zod';
+import { GSTIN_RE, TERMS_VERSION } from '../config.ts';
 import type { Ctx } from '../context.ts';
 import type { Queryable } from '../db/index.ts';
 import { authMiddleware } from '../lib/auth.ts';
@@ -74,6 +75,20 @@ function lotPrices(l: LotDraft) {
   };
 }
 
+/**
+ * The seller's legal name as on PAN / GST registration (a person or a business). Shown to buyers with the GSTIN and
+ * the pickup city (E-Commerce Rules 2020), and printed on receipts and monthly statements.
+ */
+const legalName = z
+  .string({ error: 'Enter your legal name (as on PAN or GST registration)' })
+  .transform((s) => s.trim().replace(/\s+/g, ' '))
+  .pipe(
+    z
+      .string()
+      .min(2, 'Enter your legal name (as on PAN or GST registration)')
+      .max(120, 'Legal name: at most 120 characters')
+      .regex(/^[\p{L}\p{M}\d .,&'()\/-]+$/u, 'Legal name: letters, digits, spaces and . , & \' ( ) / - only'),
+  );
 const bankAccount = z.string().regex(/^\d{9,18}$/, 'Bank account number: 9-18 digits');
 const bankAccountName = z.string().trim().min(2, 'Enter the account holder name as printed on the passbook').max(100);
 const bankIfsc = z.string().regex(/^[A-Z]{4}0[A-Z0-9]{6}$/, 'Enter a valid IFSC');
@@ -172,11 +187,16 @@ export function sellerRoutes(ctx: Ctx) {
     const body = z
       .object({
         storeName: z.string().trim().min(3).max(60),
+        legalName,
+        acceptedSellerTermsVersion: z.literal(TERMS_VERSION, {
+          error: (iss) =>
+            iss.input === undefined ? 'Accept the Seller Terms to apply' : 'The Seller Terms were updated: reload the page and accept the current version',
+        }),
         bio: z.string().trim().max(500).optional().default(''),
         instagram: z.string().trim().max(100).optional().default(''),
         category: z.enum(CATEGORY_IDS),
         pan: z.string().regex(/^[A-Z]{5}[0-9]{4}[A-Z]$/, 'Enter a valid PAN (e.g. ABCDE1234F)'),
-        gstin: z.string().regex(/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/, 'Enter a valid GSTIN').optional().or(z.literal('')),
+        gstin: z.string().regex(GSTIN_RE, 'Enter a valid GSTIN').optional().or(z.literal('')),
         bankAccount,
         bankAccountName,
         bankIfsc,
@@ -184,6 +204,7 @@ export function sellerRoutes(ctx: Ctx) {
       })
       .parse(req.body);
     assertNoContactInfo(body.storeName, 'store name');
+    assertNoContactInfo(body.legalName, 'legal name');
     assertNoContactInfo(body.bio, 'bio');
     const userId = req.user!.id;
     // The full account number is needed to pay the seller. It is stored encrypted (AES-256-GCM, bound to this
@@ -191,16 +212,19 @@ export function sellerRoutes(ctx: Ctx) {
     const bankEnc = encryptField(ctx.config.dataEncryptionKey, body.bankAccount, sellerBankContext(userId));
     const { rows } = await ctx.db.query(
       `INSERT INTO sellers (user_id, store_name, bio, instagram, category, pan, gstin, bank_account_last4, bank_account_enc,
-                            bank_account_name, bank_ifsc, pickup_address, commission_bps)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13)
+                            bank_account_name, bank_ifsc, pickup_address, commission_bps, legal_name, seller_terms_version,
+                            seller_terms_accepted_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,now())
        ON CONFLICT (user_id) DO UPDATE SET store_name=EXCLUDED.store_name, bio=EXCLUDED.bio, instagram=EXCLUDED.instagram,
          category=EXCLUDED.category, pan=EXCLUDED.pan, gstin=EXCLUDED.gstin, bank_account_last4=EXCLUDED.bank_account_last4,
          bank_account_enc=EXCLUDED.bank_account_enc, bank_account_name=EXCLUDED.bank_account_name, bank_ifsc=EXCLUDED.bank_ifsc,
-         pickup_address=EXCLUDED.pickup_address, status='pending', review_note=NULL
+         pickup_address=EXCLUDED.pickup_address, legal_name=EXCLUDED.legal_name, seller_terms_version=EXCLUDED.seller_terms_version,
+         seller_terms_accepted_at=EXCLUDED.seller_terms_accepted_at, status='pending', review_note=NULL
        WHERE sellers.status = 'rejected'
        RETURNING status`,
       [userId, body.storeName, body.bio, body.instagram, body.category, body.pan, body.gstin || null, body.bankAccount.slice(-4),
-        bankEnc, body.bankAccountName, body.bankIfsc, JSON.stringify(body.pickupAddress), ctx.config.fees.defaultCommissionBps],
+        bankEnc, body.bankAccountName, body.bankIfsc, JSON.stringify(body.pickupAddress), ctx.config.fees.defaultCommissionBps,
+        body.legalName, body.acceptedSellerTermsVersion],
     );
     if (!rows[0]) {
       const { rows: cur } = await ctx.db.query('SELECT status FROM sellers WHERE user_id = $1', [userId]);
@@ -213,7 +237,7 @@ export function sellerRoutes(ctx: Ctx) {
   r.get('/me', auth.required, async (req, res) => {
     const userId = req.user!.id;
     const { rows } = await ctx.db.query(
-      `SELECT s.user_id, s.store_name, s.bio, s.instagram, s.category, s.gstin, s.bank_account_last4, s.bank_account_name,
+      `SELECT s.user_id, s.store_name, s.legal_name, s.bio, s.instagram, s.category, s.gstin, s.bank_account_last4, s.bank_account_name,
               s.bank_ifsc, (s.bank_account_enc IS NOT NULL) AS has_full_bank, s.pickup_address, s.status, s.level, s.founding,
               s.commission_bps, s.rating_sum, s.rating_count,
               s.review_note, s.suspended_reason, s.shipping_fee_paise, s.created_at, s.approved_at, u.strikes,
@@ -307,39 +331,53 @@ export function sellerRoutes(ctx: Ctx) {
   });
 
   /**
-   * Monthly statement for GST/TDS reconciliation (SELLER_ADMIN_UX-12): orders completed in the month (India
-   * time) with commission, GST on commission, TDS and net payout, plus refunds and payouts in that month.
-   * ?month=YYYY-MM (default: this month); ?format=csv downloads the order lines as a spreadsheet.
+   * Monthly statement (round 3, contract 6; SELLER_ADMIN_UX-12): the seller's orders whose escrow was released
+   * (order completed) in that India-time month, with commission, 18% GST on it, TDS (s.194-O) and the net payout;
+   * a "tax invoice for platform services" is drawn from the totals and the platform block (GSTIN omitted when
+   * COMPANY_GSTIN is unset). ?month=YYYY-MM (default: this IST month; a future month is a 400);
+   * ?format=csv downloads the order lines as a spreadsheet.
    */
   fulfilment.get('/statements', async (req, res) => {
+    const currentMonth = new Date(ctx.clock() + IST_OFFSET_MS).toISOString().slice(0, 7);
     const query = z
       .object({
-        month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'month: YYYY-MM').optional(),
+        month: z
+          .string()
+          .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'month: YYYY-MM')
+          .refine((m) => m <= currentMonth, 'Statements are available up to the current month')
+          .optional(),
         format: z.enum(['json', 'csv']).optional().default('json'),
       })
       .parse(req.query);
-    const month = query.month ?? new Date(ctx.clock() + IST_OFFSET_MS).toISOString().slice(0, 7);
+    const month = query.month ?? currentMonth;
     const [y, m] = month.split('-').map(Number);
+    // Legacy fields `from` / `to` (ISO with the IST offset); the queries take the month's first day and convert
+    // its IST midnight with AT TIME ZONE, so Postgres and PGlite agree on the boundaries.
     const from = `${month}-01T00:00:00+05:30`;
     const to = `${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}-01T00:00:00+05:30`;
+    const firstDay = `${month}-01`;
+    const inMonth = (col: string) =>
+      `${col} >= ($2::date::timestamp AT TIME ZONE 'Asia/Kolkata') AND ${col} < (($2::date + interval '1 month') AT TIME ZONE 'Asia/Kolkata')`;
     const sellerId = req.user!.id;
+    const { rows: me } = await ctx.db.query('SELECT store_name, legal_name, gstin, pan FROM sellers WHERE user_id = $1', [sellerId]);
+    if (!me[0]) throw notFound('Seller account');
     const { rows: orders } = await ctx.db.query(
       `SELECT o.id, o.completed_at, sh.title AS show_title, o.status, o.items_total_paise, o.shipping_paise, o.total_paise,
               o.refunded_paise, o.commission_bps, o.commission_paise, o.gst_paise, o.tds_paise, o.seller_net_paise
        FROM orders o JOIN shows sh ON sh.id = o.show_id
-       WHERE o.seller_id = $1 AND o.status = 'completed' AND o.completed_at >= $2::timestamptz AND o.completed_at < $3::timestamptz
+       WHERE o.seller_id = $1 AND o.status = 'completed' AND ${inMonth('o.completed_at')}
        ORDER BY o.completed_at, o.id`,
-      [sellerId, from, to],
+      [sellerId, firstDay],
     );
     const { rows: refunds } = await ctx.db.query<{ n: number; paise: number }>(
       `SELECT COUNT(*)::int AS n, COALESCE(SUM(total_paise), 0)::float8 AS paise FROM orders
-       WHERE seller_id = $1 AND status = 'refunded' AND refunded_at >= $2::timestamptz AND refunded_at < $3::timestamptz`,
-      [sellerId, from, to],
+       WHERE seller_id = $1 AND status = 'refunded' AND ${inMonth('refunded_at')}`,
+      [sellerId, firstDay],
     );
     const { rows: payouts } = await ctx.db.query(
       `SELECT id, amount_paise, reference, created_at FROM payouts
-       WHERE seller_id = $1 AND created_at >= $2::timestamptz AND created_at < $3::timestamptz ORDER BY created_at`,
-      [sellerId, from, to],
+       WHERE seller_id = $1 AND ${inMonth('created_at')} ORDER BY created_at`,
+      [sellerId, firstDay],
     );
     const lines = orders.map((o) => {
       const f = orderFees(o, ctx.config.fees);
@@ -347,44 +385,73 @@ export function sellerRoutes(ctx: Ctx) {
         orderId: o.id as string,
         completedAt: new Date(o.completed_at).toISOString(),
         showTitle: o.show_title as string,
-        itemsPaise: o.items_total_paise as number,
+        itemsTotalPaise: o.items_total_paise as number,
         shippingPaise: o.shipping_paise as number,
         refundedPaise: (o.refunded_paise ?? 0) as number,
         grossPaise: refundable(o),
         commissionPaise: f.commission,
         gstPaise: f.gst,
         tdsPaise: f.tds,
-        netPaise: f.sellerNet,
+        sellerNetPaise: f.sellerNet,
       };
     });
     const sum = (k: keyof (typeof lines)[number]) => lines.reduce((a, l) => a + (l[k] as number), 0);
     const totals = {
-      orders: lines.length,
-      itemsPaise: sum('itemsPaise'),
+      itemsTotalPaise: sum('itemsTotalPaise'),
       shippingPaise: sum('shippingPaise'),
       refundedPaise: sum('refundedPaise'),
-      grossPaise: sum('grossPaise'),
       commissionPaise: sum('commissionPaise'),
       gstPaise: sum('gstPaise'),
       tdsPaise: sum('tdsPaise'),
-      netPaise: sum('netPaise'),
-      payoutsPaise: payouts.reduce((a, p) => a + p.amount_paise, 0),
-      refundedOrders: refunds[0].n,
-      refundedOrdersPaise: refunds[0].paise,
+      sellerNetPaise: sum('sellerNetPaise'),
+      orderCount: lines.length,
     };
     if (query.format === 'csv') {
       const r2 = (p: number) => (p / 100).toFixed(2);
       const header = ['Order', 'Completed (IST)', 'Show', 'Items (INR)', 'Shipping (INR)', 'Refunded (INR)', 'Gross (INR)',
         'Commission (INR)', 'GST on commission (INR)', 'TDS (INR)', 'Net payout (INR)'];
-      const rows = lines.map((l) => [l.orderId, istDateTime(l.completedAt), l.showTitle, r2(l.itemsPaise), r2(l.shippingPaise),
-        r2(l.refundedPaise), r2(l.grossPaise), r2(l.commissionPaise), r2(l.gstPaise), r2(l.tdsPaise), r2(l.netPaise)]);
-      rows.push(['TOTAL', '', `${totals.orders} orders`, r2(totals.itemsPaise), r2(totals.shippingPaise), r2(totals.refundedPaise),
-        r2(totals.grossPaise), r2(totals.commissionPaise), r2(totals.gstPaise), r2(totals.tdsPaise), r2(totals.netPaise)]);
+      const rows = lines.map((l) => [l.orderId, istDateTime(l.completedAt), l.showTitle, r2(l.itemsTotalPaise), r2(l.shippingPaise),
+        r2(l.refundedPaise), r2(l.grossPaise), r2(l.commissionPaise), r2(l.gstPaise), r2(l.tdsPaise), r2(l.sellerNetPaise)]);
+      rows.push(['TOTAL', '', `${totals.orderCount} orders`, r2(totals.itemsTotalPaise), r2(totals.shippingPaise), r2(totals.refundedPaise),
+        r2(sum('grossPaise')), r2(totals.commissionPaise), r2(totals.gstPaise), r2(totals.tdsPaise), r2(totals.sellerNetPaise)]);
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="boli-statement-${month}.csv"`);
       return res.send([header, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n');
     }
-    res.json({ month, from, to, lines, totals, payouts: camel(payouts) });
+    const platform = ctx.config.platform;
+    const pan = String(me[0].pan ?? '');
+    res.json({
+      month,
+      statementNumber: `BOLI-S-${month.replace('-', '')}-${sellerId.slice(0, 6).toUpperCase()}`,
+      seller: {
+        legalName: me[0].legal_name || me[0].store_name,
+        storeName: me[0].store_name,
+        gstin: me[0].gstin || null,
+        // Enough for the seller to recognise it on paper, never the full PAN.
+        panMasked: pan.length >= 6 ? `${pan.slice(0, 5)}${'*'.repeat(pan.length - 6)}${pan.slice(-1)}` : '*'.repeat(pan.length),
+      },
+      platform: { companyLegalName: platform.companyLegalName, companyAddress: platform.companyAddress, gstin: platform.gstin },
+      rates: { gstOnCommissionBps: ctx.config.fees.gstOnCommissionBps, tdsBps: ctx.config.fees.tdsBps },
+      orders: lines.map(({ orderId, completedAt, itemsTotalPaise, shippingPaise, refundedPaise, commissionPaise, gstPaise, tdsPaise, sellerNetPaise }) => ({
+        orderId, completedAt, itemsTotalPaise, shippingPaise, refundedPaise, commissionPaise, gstPaise, tdsPaise, sellerNetPaise,
+      })),
+      totals: {
+        ...totals,
+        // Deprecated (round-2 dashboard card, web/src/components/seller/Statements.tsx): remove once nothing reads them.
+        orders: totals.orderCount,
+        itemsPaise: totals.itemsTotalPaise,
+        grossPaise: sum('grossPaise'),
+        netPaise: totals.sellerNetPaise,
+        payoutsPaise: payouts.reduce((a, p) => a + p.amount_paise, 0),
+        refundedOrders: refunds[0].n,
+        refundedOrdersPaise: refunds[0].paise,
+      },
+      // Deprecated (same card): the order lines with the old key names, the IST bounds and the month's payouts.
+      from,
+      to,
+      lines: lines.map((l) => ({ ...l, itemsPaise: l.itemsTotalPaise, netPaise: l.sellerNetPaise })),
+      payouts: camel(payouts),
+    });
   });
 
   /** Seller settings: the default shipping fee for new shows (null = platform default). */
@@ -827,11 +894,14 @@ export function sellerRoutes(ctx: Ctx) {
     res.json({ ok: true, userId, handle: rows[0].handle });
   });
 
-  /** Viewers muted in this show, so the host can undo a mute. */
+  /**
+   * Viewers muted in this show, so the host can undo a mute. Handles only: a seller can mute any user id (ids are
+   * public in chat and bid events), so the viewer's real name here would leak it for anyone (round 3 PII sweep).
+   */
   selling.get('/shows/:id/mutes', async (req, res) => {
     const show = await getOwnedShow(ctx, req.user!.id, req.params.id);
     const { rows } = await ctx.db.query(
-      `SELECT u.id AS user_id, u.handle, u.name FROM show_mutes m JOIN users u ON u.id = m.user_id WHERE m.show_id = $1 ORDER BY u.handle`,
+      `SELECT u.id AS user_id, u.handle FROM show_mutes m JOIN users u ON u.id = m.user_id WHERE m.show_id = $1 ORDER BY u.handle`,
       [show.id],
     );
     res.json(camel(rows));

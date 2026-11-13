@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
+import { DeleteAccountSheet, useDataExport } from '../components/AccountData';
 import { PushToggle } from '../components/PushPrompt';
 import { BookmarkIcon } from '../components/SaveLotButton';
 import { Avatar, Badge, Button, Card, ConfirmSheet, ErrorState, Spinner, Thumb } from '../components/ui';
 import { useToast } from '../components/toast';
 import { del, friendlyError, get, post } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { LEGAL_LINKS } from '../lib/platform';
 import { bidRoom, rating, rupees, when } from '../lib/format';
 import { usePageTitle } from '../lib/title';
 
@@ -43,6 +45,17 @@ export interface SavedLot {
   scheduledAt?: string;
   storeName?: string;
 }
+
+/** Icons for the policy and contact pages (the list itself is lib/platform LEGAL_LINKS, shared with the footers). */
+const LEGAL_ICON: Record<string, string> = {
+  '/legal/terms': '📜',
+  '/legal/privacy': '🔒',
+  '/legal/refunds': '↩️',
+  '/legal/shipping': '🚚',
+  '/legal/seller-terms': '🏪',
+  '/legal/prohibited-items': '🚫',
+  '/contact': '💬',
+};
 
 const lotIdOf = (l: SavedLot) => l.lotId ?? l.id ?? '';
 
@@ -83,10 +96,33 @@ export function MePage() {
   const following = useList('/me/following');
   const [removing, setRemoving] = useState<string | null>(null);
   const [askLogoutAll, setAskLogoutAll] = useState(false);
+  const [askDelete, setAskDelete] = useState(false);
+  const [exporting, exportData] = useDataExport(me?.handle ?? 'me');
   usePageTitle('Me');
+  // Signing out from here: the session is dropped once this page has left the screen (see leaveSignedOut).
+  const signOutOnLeave = useRef(false);
+  const logoutRef = useRef(logout);
+  logoutRef.current = logout;
+  const finishSignOut = useCallback(() => {
+    if (!signOutOnLeave.current) return;
+    signOutOnLeave.current = false;
+    logoutRef.current();
+  }, []);
+  useEffect(() => finishSignOut, [finishSignOut]);
 
   if (!me) return null;
   const room = bidRoom(me);
+
+  /**
+   * Signed out: go home, and drop the session when this page unmounts (the route change has committed by then).
+   * Logging out first made the logged-in-only /me route re-render without a user before React Router's
+   * transition navigation landed, and RequireAuth sent people to Log in instead of home.
+   */
+  const leaveSignedOut = () => {
+    signOutOnLeave.current = true;
+    nav('/', { replace: true });
+    setTimeout(finishSignOut, 1500); // still here somehow: sign out anyway
+  };
 
   /** Revokes every token of this account (lost or shared phone), then signs out here too. */
   const logoutEverywhere = async () => {
@@ -97,9 +133,15 @@ export function MePage() {
       return;
     }
     setAskLogoutAll(false);
-    logout();
+    leaveSignedOut();
     toast({ text: 'Logged out on all devices', tone: 'good' });
-    nav('/');
+  };
+
+  /** The server anonymised the account and revoked every session: leave as a guest. */
+  const accountDeleted = () => {
+    setAskDelete(false);
+    leaveSignedOut();
+    toast({ text: 'Your account has been deleted. Thank you for using Boli.', tone: 'good' });
   };
 
   const unsave = async (l: SavedLot) => {
@@ -242,8 +284,37 @@ export function MePage() {
         )}
       </Section>
 
+      <Section title="About & legal">
+        <Card className="divide-y divide-line">
+          {LEGAL_LINKS.map(({ to, label }) => (
+            <div key={to}>{row(to, LEGAL_ICON[to] ?? '📄', label)}</div>
+          ))}
+        </Card>
+      </Section>
+
+      <Section title="Your data">
+        <Card className="divide-y divide-line">
+          <button type="button" className="flex w-full items-center gap-3 px-4 py-3.5 text-left disabled:opacity-60" disabled={exporting} onClick={() => void exportData()}>
+            <span className="text-lg" aria-hidden="true">⬇️</span>
+            <span className="min-w-0 flex-1">
+              <span className="block font-medium">{exporting ? 'Preparing your data…' : 'Download my data'}</span>
+              <span className="block text-xs text-muted">Profile, orders, bids, wallet and more, as a JSON file</span>
+            </span>
+            {exporting && <Spinner small />}
+          </button>
+          <button type="button" className="flex w-full items-center gap-3 px-4 py-3.5 text-left" onClick={() => setAskDelete(true)}>
+            <span className="text-lg" aria-hidden="true">🗑️</span>
+            <span className="min-w-0 flex-1">
+              <span className="block font-medium text-bad">Delete account</span>
+              <span className="block text-xs text-muted">Permanently removes your profile</span>
+            </span>
+            <span className="text-muted" aria-hidden="true">›</span>
+          </button>
+        </Card>
+      </Section>
+
       <div className="space-y-1">
-        <Button variant="ghost" className="w-full text-muted" onClick={() => (logout(), nav('/'))}>
+        <Button variant="ghost" className="w-full text-muted" onClick={leaveSignedOut}>
           Log out
         </Button>
         <Button variant="ghost" className="w-full text-sm text-muted" onClick={() => setAskLogoutAll(true)}>
@@ -258,6 +329,14 @@ export function MePage() {
         body={<p>Every phone and browser signed in to @{me.handle} is signed out, including this one. Use this if you lost a phone or logged in on someone else’s.</p>}
         onConfirm={logoutEverywhere}
         onClose={() => setAskLogoutAll(false)}
+      />
+      <DeleteAccountSheet
+        open={askDelete}
+        handle={me.handle}
+        onClose={() => setAskDelete(false)}
+        onDeleted={accountDeleted}
+        onDownload={exportData}
+        downloading={exporting}
       />
     </div>
   );

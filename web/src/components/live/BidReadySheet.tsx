@@ -6,9 +6,11 @@ import { useEffect, useRef, useState, type ComponentType, type FormEvent } from 
 import { ApiError, friendlyError, patch, post, tokenStore } from '../../lib/api';
 import { useAuth, type Address } from '../../lib/auth';
 import { isIndianMobile, normalizeIndianPhone, rupees } from '../../lib/format';
+import { TERMS_VERSION } from '../../lib/platform';
 import { reconnectSocket } from '../../lib/socket';
 import type { LotState } from '../../lib/useLiveShow';
 import { AddressForm } from '../AddressForm';
+import { ConsentLine } from '../ConsentLine';
 import { Button, Field, Input, Sheet, Spinner } from '../ui';
 import {
   completeStep,
@@ -265,7 +267,7 @@ function LoginStep({ onDone }: { onDone: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      const r = await post<{ token: string }>('/auth/otp/verify', { phone, code });
+      const r = await post<{ token: string }>('/auth/otp/verify', { phone, code, acceptedTermsVersion: TERMS_VERSION });
       const m = await login(r.token);
       if (m) onDone();
       else setError('You’re logged in, but we can’t reach Boli right now. We’ll keep trying.');
@@ -299,6 +301,7 @@ function LoginStep({ onDone }: { onDone: () => void }) {
           Get OTP
         </Button>
         <p className="text-center text-xs text-muted">We’ll text you a 6-digit code. No password needed.</p>
+        <ConsentLine />
       </form>
     );
   }
@@ -333,6 +336,7 @@ function LoginStep({ onDone }: { onDone: () => void }) {
           </button>
         )}
       </div>
+      <ConsentLine />
     </form>
   );
 }

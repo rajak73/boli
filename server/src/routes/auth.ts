@@ -1,6 +1,7 @@
 import { randomInt, timingSafeEqual } from 'node:crypto';
 import { Router, type Request } from 'express';
 import { z } from 'zod';
+import { TERMS_VERSION } from '../config.ts';
 import type { Ctx } from '../context.ts';
 import { authMiddleware, signToken } from '../lib/auth.ts';
 import { parseDeviceId, recordDevice } from '../lib/devices.ts';
@@ -120,6 +121,12 @@ export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter }) {
   r.post('/otp/verify', async (req, res) => {
     const phone = phoneSchema.parse(req.body?.phone);
     const code = z.string().regex(/^\d{6}$/, 'Enter the 6-digit code').parse(req.body?.code);
+    // Consent (DPDP Act 2023, round 3 contract 4): the Terms / Privacy version the user agreed to on the login screen.
+    // Only the current version can be accepted; checked before the code is touched, so a stale page burns no attempt.
+    const acceptedTermsVersion = z
+      .literal(TERMS_VERSION, { error: 'The Terms and Privacy Policy were updated: reload the page and accept the current version' })
+      .nullish()
+      .parse(req.body?.acceptedTermsVersion);
     enforce(VERIFY_RULES, req, phone);
     if (limitsOn()) {
       const wait = deps.limiter.check(VERIFY_PHONE_RULE, phone);
@@ -175,6 +182,13 @@ export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter }) {
       }
       const user = users[0];
       if (!user) throw new Error('Could not create the account');
+      if (acceptedTermsVersion) {
+        // The first acceptance of a version is the record; signing in again with the same version keeps its time.
+        await q.query(
+          `UPDATE users SET terms_accepted_at = now(), terms_version = $2 WHERE id = $1 AND terms_version IS DISTINCT FROM $2`,
+          [user.id, acceptedTermsVersion],
+        );
+      }
       // A banned user still signs in, into a restricted session (MONEY-11): every normal route refuses them
       // (auth.required), and only the allow-list behind auth.requiredAllowBanned lets them see their wallet,
       // withdraw their balance and deal with their open orders.

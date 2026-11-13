@@ -299,8 +299,10 @@ describe('wave 2 seller + admin routes', () => {
       expect(forSoon[0].payload.title).toMatch(/ goes live in 10 min$/);
       expect(forSoon[0].options.urgency).toBe('high');
       expect(pushed.some((p) => p.payload.link === `/show/${later}`)).toBe(false);
+      // Round 3 (contract 10): card_wali (no push) still gets the in-app reminder, so show_push_sent has her too.
       const { rows } = await db.query('SELECT user_id FROM show_push_sent WHERE show_id = $1 ORDER BY user_id', [soon]);
-      expect(rows.map((r) => r.user_id).sort()).toEqual([rohanId, priyaId].sort());
+      expect(rows.map((r) => r.user_id).sort()).toEqual([rohanId, priyaId, cardWaliId].sort());
+      expect(stats.showStartingNotified).toBe(3);
 
       // The next run (or an overlapping one) sends nothing again.
       pushed.length = 0;

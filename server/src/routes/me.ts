@@ -4,12 +4,14 @@ import type { Ctx } from '../context.ts';
 import { bidLimit } from '../services/auction.ts';
 import { authMiddleware } from '../lib/auth.ts';
 import { handleLooksLikePhone } from '../lib/moderation.ts';
+import { tooMany } from '../lib/ratelimit.ts';
 import { camel, CATEGORY_IDS, conflict, HttpError, pgCode, uid } from '../lib/util.ts';
+import { buildExport, deleteAccount, EXPORTS_PER_DAY, exportWaitSeconds } from '../services/account.ts';
 import { isPushEndpoint, saveSubscription } from '../services/push.ts';
 
 export const addressSchema = z.object({
   name: z.string().min(2).max(80),
-  phone: z.string().regex(/^[6-9]\d{9}$/),
+  phone: z.string().regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit mobile number for the courier'),
   line1: z.string().min(3).max(200),
   line2: z.string().max(200).optional().default(''),
   city: z.string().min(2).max(80),
@@ -33,7 +35,7 @@ const unwrapSubscription = (body: unknown) =>
 export async function loadMe(ctx: Ctx, userId: string) {
   const { rows } = await ctx.db.query(
     `SELECT u.id, u.phone, u.handle, u.name, u.interests, u.is_adult, u.onboarded, u.address, u.is_admin, u.strikes, u.banned,
-            s.status AS seller_status, s.store_name
+            u.terms_accepted_at, u.terms_version, s.status AS seller_status, s.store_name
      FROM users u LEFT JOIN sellers s ON s.user_id = u.id WHERE u.id = $1`,
     [userId],
   );
@@ -75,7 +77,37 @@ export function meRoutes(ctx: Ctx) {
     res.json({ ok: true });
   });
 
+  /**
+   * "Download my data" (DPDP access right, round 3 contract 8): one JSON file with everything Boli holds about
+   * the user (services/account.ts buildExport). On the MONEY-11 allow-list: a suspended user may still see what
+   * we hold. At most EXPORTS_PER_DAY per 24 hours, counted from the audit log so restarts don't reset it.
+   */
+  r.get('/export', auth.requiredAllowBanned, async (req, res) => {
+    const user = req.user!;
+    if (ctx.config.rateLimit) {
+      const wait = await exportWaitSeconds(ctx.db, user.id);
+      if (wait > 0) throw tooMany(wait * 1000, `You can download your data ${EXPORTS_PER_DAY} times a day. Try again later.`);
+    }
+    const data = await buildExport(ctx.db, user.id);
+    await ctx.audit(user.id, 'account.export', 'user', user.id, {});
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="boli-data-${data.profile.handle.replace(/[^a-z0-9_]/gi, '')}.json"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(JSON.stringify(data, null, 2));
+  });
+
   r.use(auth.required);
+
+  /**
+   * "Delete account" (DPDP erasure, round 3 contract 9). Body {confirm: "DELETE"}. 200 {deleted: true}, or 409
+   * ACCOUNT_BUSY with every reason while orders, bids, money or a live show are open (services/account.ts).
+   * Active accounts only: a suspended account can't erase itself (and free its phone number for a fresh signup);
+   * that goes through the grievance officer.
+   */
+  r.delete('/', async (req, res) => {
+    z.object({ confirm: z.literal('DELETE', { error: 'Type DELETE to confirm.' }) }).parse(req.body ?? {});
+    res.json(await deleteAccount(ctx, req.user!.id));
+  });
 
   r.patch('/', async (req, res) => {
     const body = z
@@ -85,6 +117,7 @@ export function meRoutes(ctx: Ctx) {
           .string()
           .regex(/^[a-z0-9_]{3,20}$/, 'Handle: 3-20 lowercase letters, numbers or _')
           .refine((h) => !handleLooksLikePhone(h), 'Handles can’t contain phone numbers')
+          .refine((h) => !h.startsWith('deleted'), 'Handles can’t start with “deleted”')
           .optional(),
         interests: z.array(z.enum(CATEGORY_IDS)).max(10).optional(),
         isAdult: z.boolean().optional(),

@@ -1,4 +1,6 @@
 import {
+  createContext,
+  useContext,
   useEffect,
   useId,
   useRef,
@@ -89,20 +91,49 @@ export function Card({ className = '', children, onClick }: { className?: string
   );
 }
 
+/** The id of the Field's hint or error, for the Input / Textarea / Select inside it. */
+const FieldMessage = createContext<string | undefined>(undefined);
+const joinIds = (...ids: (string | undefined)[]) => ids.filter(Boolean).join(' ') || undefined;
+
+/**
+ * A labelled form control. The hint or error sits outside the <label> (so it isn't read as part of the field's
+ * name) and is linked to the Input / Textarea / Select inside with aria-describedby.
+ */
 export function Field({ label, hint, error, children }: { label: string; hint?: ReactNode; error?: string; children: ReactNode }) {
+  const msgId = useId();
+  const message = error ? (
+    <span id={msgId} role="alert" className="block text-xs text-bad">
+      {error}
+    </span>
+  ) : hint ? (
+    <span id={msgId} className="block text-xs text-muted">
+      {hint}
+    </span>
+  ) : null;
   return (
-    <label className="block space-y-1.5">
-      <span className="text-sm font-medium text-muted">{label}</span>
-      {children}
-      {error ? <span role="alert" className="block text-xs text-bad">{error}</span> : hint ? <span className="block text-xs text-muted">{hint}</span> : null}
-    </label>
+    <div className="space-y-1.5">
+      <label className="block space-y-1.5">
+        <span className="text-sm font-medium text-muted">{label}</span>
+        <FieldMessage.Provider value={message ? msgId : undefined}>{children}</FieldMessage.Provider>
+      </label>
+      {message}
+    </div>
   );
 }
 
 const inputCls = 'w-full rounded-xl border border-line bg-panel-2 px-3.5 py-3 outline-none focus:border-brand placeholder:text-muted/60 aria-[invalid=true]:border-bad';
-export const Input = (p: InputHTMLAttributes<HTMLInputElement>) => <input {...p} className={`${inputCls} ${p.className ?? ''}`} />;
-export const Textarea = (p: TextareaHTMLAttributes<HTMLTextAreaElement>) => <textarea {...p} className={`${inputCls} min-h-24 ${p.className ?? ''}`} />;
-export const Select = (p: SelectHTMLAttributes<HTMLSelectElement>) => <select {...p} className={`${inputCls} ${p.className ?? ''}`} />;
+export const Input = (p: InputHTMLAttributes<HTMLInputElement>) => {
+  const msg = useContext(FieldMessage);
+  return <input {...p} aria-describedby={joinIds(p['aria-describedby'], msg)} className={`${inputCls} ${p.className ?? ''}`} />;
+};
+export const Textarea = (p: TextareaHTMLAttributes<HTMLTextAreaElement>) => {
+  const msg = useContext(FieldMessage);
+  return <textarea {...p} aria-describedby={joinIds(p['aria-describedby'], msg)} className={`${inputCls} min-h-24 ${p.className ?? ''}`} />;
+};
+export const Select = (p: SelectHTMLAttributes<HTMLSelectElement>) => {
+  const msg = useContext(FieldMessage);
+  return <select {...p} aria-describedby={joinIds(p['aria-describedby'], msg)} className={`${inputCls} ${p.className ?? ''}`} />;
+};
 
 export function Badge({ children, tone = 'default' }: { children: ReactNode; tone?: 'default' | 'live' | 'good' | 'bad' | 'gold' | 'brand' }) {
   const t = {

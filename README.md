@@ -141,6 +141,7 @@ See [.env.example](.env.example). All optional for local dev.
 3. LiveKit Cloud project → set the LIVEKIT_* values.
 4. Razorpay keys + a webhook to `https://<domain>/api/webhooks/razorpay` (events `payment.captured`, `order.paid`).
 5. HTTPS domain (required for camera access and Razorpay).
+6. Operator details (production refuses to boot or migrate without them): `COMPANY_LEGAL_NAME`, `COMPANY_ADDRESS`, `SUPPORT_EMAIL`, `GRIEVANCE_OFFICER_NAME`, `GRIEVANCE_OFFICER_EMAIL`. Optional: `COMPANY_CIN`, `COMPANY_GSTIN`, `SUPPORT_PHONE`, `GRIEVANCE_OFFICER_PHONE`. They appear on the legal pages, receipts and seller statements. See `docs/launch-checklist.md` for everything outside the code.
 
 ---
 

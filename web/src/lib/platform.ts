@@ -1,0 +1,133 @@
+// Who runs Boli and how to reach them (GET /api/platform), for the legal pages, the Contact page and the
+// footers. The values come from the server's environment, never from this bundle. The answer is cached for
+// five minutes and shared by every caller; when the server can't be reached the pages still render, with
+// neutral wording in place of the missing details (see FALLBACK_PLATFORM).
+import { useCallback, useEffect, useState } from 'react';
+import { api } from './api';
+
+/**
+ * Version of the Terms, Privacy Policy and Seller Terms whose text ships in this app. Sent as
+ * `acceptedTermsVersion` (OTP verify) and `acceptedSellerTermsVersion` (seller application): the version a
+ * person actually saw, so a stale tab can't record consent to text it never showed.
+ */
+export const TERMS_VERSION = '2026-11-13';
+
+export interface Platform {
+  /** null only while the server can't be reached. */
+  companyLegalName: string | null;
+  companyAddress: string | null;
+  cin: string | null;
+  gstin: string | null;
+  supportEmail: string | null;
+  supportPhone: string | null;
+  grievanceOfficer: { name: string | null; email: string | null; phone: string | null };
+  termsVersion: string;
+  /** YYYY-MM-DD */
+  policiesUpdatedAt: string;
+}
+
+/** Shown until the real details arrive, or when they can't be loaded. Never invented contact details. */
+export const FALLBACK_PLATFORM: Platform = {
+  companyLegalName: null,
+  companyAddress: null,
+  cin: null,
+  gstin: null,
+  supportEmail: null,
+  supportPhone: null,
+  grievanceOfficer: { name: null, email: null, phone: null },
+  termsVersion: TERMS_VERSION,
+  policiesUpdatedAt: TERMS_VERSION,
+};
+
+/** Public pages that every footer and "About & legal" list links to. */
+export const LEGAL_LINKS = [
+  { to: '/legal/terms', label: 'Terms of Use' },
+  { to: '/legal/privacy', label: 'Privacy Policy' },
+  { to: '/legal/refunds', label: 'Refund & Cancellation' },
+  { to: '/legal/shipping', label: 'Shipping & Delivery' },
+  { to: '/legal/seller-terms', label: 'Seller Terms' },
+  { to: '/legal/prohibited-items', label: 'Prohibited Items' },
+  { to: '/contact', label: 'Contact & Grievances' },
+] as const;
+
+export const PLATFORM_TTL_MS = 5 * 60_000;
+
+const text = (v: unknown, max = 500): string | null => {
+  if (typeof v !== 'string') return null;
+  const t = v.trim();
+  return t ? t.slice(0, max) : null;
+};
+const isoDay = (v: unknown): string | null => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+
+/** Reads the server's answer defensively: a missing or malformed field becomes the neutral fallback. */
+export function parsePlatform(raw: unknown): Platform {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const g = (r.grievanceOfficer && typeof r.grievanceOfficer === 'object' ? r.grievanceOfficer : {}) as Record<string, unknown>;
+  return {
+    companyLegalName: text(r.companyLegalName, 200),
+    companyAddress: text(r.companyAddress),
+    cin: text(r.cin, 40),
+    gstin: text(r.gstin, 20),
+    supportEmail: text(r.supportEmail, 200),
+    supportPhone: text(r.supportPhone, 40),
+    grievanceOfficer: { name: text(g.name, 200), email: text(g.email, 200), phone: text(g.phone, 40) },
+    termsVersion: text(r.termsVersion, 40) ?? TERMS_VERSION,
+    policiesUpdatedAt: isoDay(r.policiesUpdatedAt) ?? TERMS_VERSION,
+  };
+}
+
+let cached: { data: Platform; at: number } | null = null;
+let inflight: Promise<Platform> | null = null;
+
+/** The platform details, from the 5-minute cache when fresh. Concurrent callers share one request. */
+export function loadPlatform(force = false): Promise<Platform> {
+  if (!force && cached && Date.now() - cached.at < PLATFORM_TTL_MS) return Promise.resolve(cached.data);
+  inflight ??= api<unknown>('GET', '/platform', undefined, { timeoutMs: 10_000 })
+    .then((raw) => {
+      const data = parsePlatform(raw);
+      cached = { data, at: Date.now() };
+      return data;
+    })
+    .finally(() => {
+      inflight = null;
+    });
+  return inflight;
+}
+
+/** Tests only: forget the cached answer. */
+export function resetPlatformCache() {
+  cached = null;
+  inflight = null;
+}
+
+/**
+ * The platform details for a page. `platform` is always usable: the last good answer (even if older than five
+ * minutes, while a refresh runs) or FALLBACK_PLATFORM. `failed` is true when nothing could be loaded at all.
+ */
+export function usePlatform() {
+  const [state, setState] = useState(() => ({ platform: cached?.data ?? FALLBACK_PLATFORM, ready: !!cached, failed: false }));
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    loadPlatform(attempt > 0).then(
+      (platform) => alive && setState({ platform, ready: true, failed: false }),
+      () => alive && setState((s) => ({ ...s, failed: !s.ready })),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [attempt]);
+
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  return { ...state, retry };
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** "2026-11-13" -> "13 November 2026" (no time zone involved). */
+export function formatPolicyDate(day: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!m || Number(m[2]) < 1 || Number(m[2]) > 12) return day;
+  return `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}`;
+}

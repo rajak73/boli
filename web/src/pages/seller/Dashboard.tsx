@@ -7,7 +7,8 @@ import { Badge, Button, Card, Empty, ErrorState, Field, Input, LiveBadge, PageSp
 import { useToast } from '../../components/toast';
 import { get, post } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import { CATEGORIES, rupees, when } from '../../lib/format';
+import { usePlatform } from '../../lib/platform';
+import { CATEGORIES, istInputToDate, istInputValue, nextIstAt, rupees, when } from '../../lib/format';
 
 const MAX_SHIPPING_PAISE = 500_00;
 
@@ -93,7 +94,7 @@ export function SellerDashboard() {
         <div className="space-y-4 p-4">
           <Card className="space-y-2 border-bad/50 p-4">
             <div className="font-bold text-bad">⛔ Store suspended</div>
-            <p className="text-sm text-muted">{me.suspendedReason ? `Reason: ${me.suspendedReason}` : 'Your store can’t host shows right now.'} Contact support@boli for help.</p>
+            <p className="text-sm text-muted">{me.suspendedReason ? `Reason: ${me.suspendedReason}` : 'Your store can’t host shows right now.'} <SupportContact /></p>
             <p className="text-sm">You still need to ship paid orders, and your earnings stay safe.</p>
           </Card>
           <div className="grid grid-cols-2 gap-2">
@@ -102,6 +103,7 @@ export function SellerDashboard() {
           </div>
           <Link to="/seller/orders" className="block rounded-xl border border-line bg-panel px-4 py-3 font-semibold">📦 Orders & shipping ›</Link>
           <BankDetails bank={me} onChanged={load} />
+          <StatementsLink />
           <Statements />
         </div>
       </div>
@@ -143,6 +145,7 @@ export function SellerDashboard() {
         {past.length > 0 && <Section title="Past shows" shows={past} />}
 
         <BankDetails bank={me} onChanged={load} />
+        <StatementsLink />
         <Statements />
 
         {(me.payouts?.length ?? 0) > 0 && (
@@ -166,6 +169,42 @@ export function SellerDashboard() {
         defaultShippingPaise={me.defaultShippingFeePaise ?? me.shippingFeePaise ?? null}
       />
     </div>
+  );
+}
+
+/** "Write to support@… for help": the configured support address (GET /api/platform), else the Contact page. */
+function SupportContact() {
+  const { platform } = usePlatform();
+  const email = platform.supportEmail;
+  return email ? (
+    <>
+      Write to{' '}
+      <a href={`mailto:${email}?subject=${encodeURIComponent('Store suspended')}`} className="font-semibold text-white underline">
+        {email}
+      </a>{' '}
+      for help.
+    </>
+  ) : (
+    <>
+      <Link to="/contact" className="font-semibold text-white underline">
+        Contact Boli support
+      </Link>{' '}
+      for help.
+    </>
+  );
+}
+
+/** The printable monthly statement with the tax invoice for Boli's fees (/seller/statements). */
+function StatementsLink() {
+  return (
+    <Link to="/seller/statements" className="flex items-center gap-3 rounded-xl border border-line bg-panel px-4 py-3">
+      <span aria-hidden="true">🧾</span>
+      <span className="min-w-0 flex-1">
+        <span className="block font-semibold">Monthly statements</span>
+        <span className="block text-xs text-muted">Printable, with the tax invoice for Boli’s fees</span>
+      </span>
+      <span className="text-muted" aria-hidden="true">›</span>
+    </Link>
   );
 }
 
@@ -201,8 +240,6 @@ function Section({ title, shows, empty }: { title: string; shows: ShowRow[]; emp
   );
 }
 
-const toLocalInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-
 /**
  * New show. The shipping field starts at the seller's default (or the platform's); it is only sent
  * when the seller changes it, so the server applies its current default otherwise.
@@ -211,25 +248,27 @@ function CreateShowSheet({ open, onClose, defaultCategory, defaultShippingPaise 
   const nav = useNavigate();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
-  const [f, setF] = useState(() => {
-    const tonight = new Date();
-    tonight.setHours(21, 0, 0, 0);
-    if (tonight.getTime() < Date.now()) tonight.setDate(tonight.getDate() + 1);
-    return { title: '', description: '', category: defaultCategory, scheduledAt: toLocalInput(tonight), shipping: defaultShippingPaise !== null ? paiseToInput(defaultShippingPaise) : '' };
-  });
+  // Start times are typed in India time on every phone (9 pm IST tonight by default), like every time shown.
+  const [f, setF] = useState(() => ({
+    title: '',
+    description: '',
+    category: defaultCategory,
+    scheduledAt: istInputValue(nextIstAt(21)),
+    shipping: defaultShippingPaise !== null ? paiseToInput(defaultShippingPaise) : '',
+  }));
   const [shippingTouched, setShippingTouched] = useState(false);
   const shippingBlank = f.shipping.trim() === '';
   const shippingPaise = shippingBlank ? null : rupeesToPaise(f.shipping);
-  const start = new Date(f.scheduledAt);
+  const start = istInputToDate(f.scheduledAt);
   const problem =
     f.title.trim().length < 3 ? 'Add a title (at least 3 characters).'
-      : Number.isNaN(start.getTime()) ? 'Pick a start time.'
+      : !start ? 'Pick a start time.'
         : start.getTime() < Date.now() - 5 * 60_000 ? 'The start time is in the past.'
           : !shippingBlank && (shippingPaise === null || shippingPaise > MAX_SHIPPING_PAISE) ? 'Shipping must be between ₹0 and ₹500.'
             : null;
 
   const create = async () => {
-    if (problem || busy) return;
+    if (problem || busy || !start) return;
     setBusy(true);
     try {
       const r = await post<{ id: string }>('/seller/shows', {
@@ -253,7 +292,7 @@ function CreateShowSheet({ open, onClose, defaultCategory, defaultShippingPaise 
         <Field label="Category">
           <Select value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>{CATEGORIES.map((c) => <option key={c.id} value={c.id}>{c.emoji} {c.label}</option>)}</Select>
         </Field>
-        <Field label="Start time"><Input type="datetime-local" value={f.scheduledAt} onChange={(e) => setF({ ...f, scheduledAt: e.target.value })} /></Field>
+        <Field label="Start time (IST)" hint={start ? `Starts ${when(start)}` : undefined}><Input type="datetime-local" value={f.scheduledAt} onChange={(e) => setF({ ...f, scheduledAt: e.target.value })} /></Field>
         <Field label="Shipping per buyer (₹)" hint="Charged once per buyer for the whole show. ₹0 = free shipping.">
           <Input
             inputMode="decimal"

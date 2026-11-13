@@ -1,7 +1,7 @@
 // Background jobs: release escrow after the dispute window, simulate courier delivery, give every order a
 // ship-by date, end abandoned live shows, cancel shows that never started, flag and strike late shipping,
 // refund orders that never ship, suspend sellers with too many strikes, repair engine leftovers, and send the
-// "starts in 15 minutes" web pushes.
+// "starts in 15 minutes" reminders (in-app, plus web push where it is on).
 //
 // Every step is safe to run twice at the same time: each write is a guarded UPDATE (or goes through a
 // service that locks the row and checks its status), and a step that fails doesn't stop the others.
@@ -9,7 +9,7 @@ import type { Ctx } from '../context.ts';
 import { reportJobFailure } from '../lib/observability.ts';
 import { HttpError } from '../lib/util.ts';
 import { suspendSeller } from './moderation.ts';
-import { createNotification, notify, pushNotifications, type PendingNotification } from './notifications.ts';
+import { createNotification, createNotifications, notify, pushNotifications, type PendingNotification } from './notifications.ts';
 import { addStrike, completeOrder, markDelivered, refundOrder } from './orders.ts';
 import { sendPush } from './push.ts';
 import { autoEndShow, cancelScheduledShow } from './shows.ts';
@@ -26,8 +26,10 @@ export interface JobStats {
   sellersSuspended: number;
   lotsRecovered: number;
   purchaseRequestsPruned: number;
-  /** "Starts in 15 minutes" pushes queued this run (one per show and user, ever). */
+  /** "Starts in 15 minutes" pushes sent this run (people with push on; one per show and user, ever). */
   showStartingPushes: number;
+  /** "Starts in 15 minutes" in-app notifications written this run (everyone, push or not; once per show and user). */
+  showStartingNotified: number;
 }
 
 const BATCH = 500;
@@ -59,6 +61,7 @@ export async function runJobsOnce(ctx: Ctx): Promise<JobStats> {
     lotsRecovered: 0,
     purchaseRequestsPruned: 0,
     showStartingPushes: 0,
+    showStartingNotified: 0,
   };
   const step = async (name: string, fn: () => Promise<void>) => {
     try {
@@ -300,11 +303,12 @@ export async function runJobsOnce(ctx: Ctx): Promise<JobStats> {
     stats.purchaseRequestsPruned = rows.length;
   });
 
-  // 11) Web push "starts in 15 minutes" (wave 2 G) to followers of the seller and reminder holders who have
-  // push on. show_push_sent is written first (at most once per show and user, even with overlapping runs or a
-  // restart), then the push goes out. Nothing is recorded while push is off, so turning it on later still works.
-  await step('show starting pushes', async () => {
-    if (!ctx.push?.enabled) return;
+  // 11) "Starts in 15 minutes" (wave 2 G, round 3 contract 10) for followers of the seller and reminder holders:
+  // an in-app notification (kind show_starting) for everyone, even without push, and a web push for those who
+  // have push on. show_push_sent records (show, user) in the same transaction as the notification rows, so each
+  // person hears about a show once (overlapping runs, restarts); the socket event and the push go out after
+  // COMMIT. Moving a show by 15+ minutes clears its rows (routes/seller.ts), so the new time is announced again.
+  await step('show starting reminders', async () => {
     const { rows: shows } = await db.query<{ id: string; seller_id: string; title: string; store_name: string | null; minutes: number }>(
       `SELECT sh.id, sh.seller_id, sh.title, se.store_name,
               GREATEST(1, CEIL(EXTRACT(EPOCH FROM (sh.scheduled_at - now())) / 60))::int AS minutes
@@ -316,33 +320,49 @@ export async function runJobsOnce(ctx: Ctx): Promise<JobStats> {
     );
     for (const sh of shows) {
       try {
-        const { rows } = await db.query<{ user_id: string }>(
-          `INSERT INTO show_push_sent (show_id, user_id)
-           SELECT $1, t.user_id FROM (
-             SELECT r.user_id FROM show_reminders r WHERE r.show_id = $1
-             UNION SELECT f.follower_id FROM follows f WHERE f.seller_id = $2
-           ) t
-           JOIN users u ON u.id = t.user_id AND NOT u.banned
-           WHERE t.user_id <> $2 AND EXISTS (SELECT 1 FROM push_subscriptions ps WHERE ps.user_id = t.user_id)
-           ON CONFLICT (show_id, user_id) DO NOTHING
-           RETURNING user_id`,
-          [sh.id, sh.seller_id],
-        );
-        if (!rows.length) continue;
-        stats.showStartingPushes += rows.length;
         const who = sh.store_name?.trim() || 'A seller you follow';
-        await sendPush(ctx, rows.map((x) => x.user_id), {
+        const title = `${who} goes live in ${sh.minutes} min`;
+        const link = `/show/${sh.id}`;
+        const out = await db.tx(async (q) => {
+          const { rows } = await q.query<{ user_id: string }>(
+            `INSERT INTO show_push_sent (show_id, user_id)
+             SELECT $1, t.user_id FROM (
+               SELECT r.user_id FROM show_reminders r WHERE r.show_id = $1
+               UNION SELECT f.follower_id FROM follows f WHERE f.seller_id = $2
+             ) t
+             JOIN users u ON u.id = t.user_id AND NOT u.banned
+             WHERE t.user_id <> $2
+             ON CONFLICT (show_id, user_id) DO NOTHING
+             RETURNING user_id`,
+            [sh.id, sh.seller_id],
+          );
+          if (!rows.length) return null;
+          const userIds = rows.map((x) => x.user_id);
+          const pending = await createNotifications(q, userIds, { kind: 'show_starting', title, body: sh.title, link, showId: sh.id });
+          return { userIds, pending };
+        });
+        if (!out) continue;
+        stats.showStartingNotified += out.userIds.length;
+        pushNotifications(emit, out.pending); // after COMMIT (pushHook does not push this kind: the push is below)
+        if (!ctx.push?.enabled) continue;
+        const { rows: withPush } = await db.query<{ user_id: string }>(
+          'SELECT DISTINCT user_id FROM push_subscriptions WHERE user_id = ANY($1::text[])',
+          [out.userIds],
+        );
+        if (!withPush.length) continue;
+        stats.showStartingPushes += withPush.length;
+        await sendPush(ctx, withPush.map((x) => x.user_id), {
           kind: 'show_starting',
-          title: `${who} goes live in ${sh.minutes} min`,
+          title,
           body: sh.title,
-          link: `/show/${sh.id}`,
+          link,
           // Same tag as the "live now" push: when the show goes live, that one replaces this one on the phone.
           tag: `show:${sh.id}`,
           urgency: 'high',
           ttlSeconds: (sh.minutes + SHOW_STARTING_PUSH_MINUTES) * 60,
         });
       } catch (err) {
-        void reportJobFailure(ctx, 'show starting push', err, { id: sh.id });
+        void reportJobFailure(ctx, 'show starting reminder', err, { id: sh.id });
       }
     }
   });

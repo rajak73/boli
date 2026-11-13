@@ -19,17 +19,63 @@ interface Toast {
 const Ctx = createContext<(t: Omit<Toast, 'id'>) => void>(() => undefined);
 let next = 1;
 
+/** How long a toast stays: longer with an action to tap, and for errors. */
+export const toastMs = (t: Pick<Toast, 'action' | 'tone'>) => (t.action ? 5000 : t.tone === 'bad' ? 4500 : 3000);
+/** After a pause (hover or focus) ends, at least this long is left to read or tap. */
+export const RESUME_MIN_MS = 2000;
+
+interface Timer {
+  handle: ReturnType<typeof setTimeout> | null;
+  deadline: number;
+  remaining: number;
+  hover: boolean;
+  focus: boolean;
+}
+
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const nav = useNavigate();
-  const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+  const timers = useRef(new Map<number, Timer>());
 
   const dismiss = useCallback((id: number) => {
     const t = timers.current.get(id);
-    if (t) clearTimeout(t);
+    if (t?.handle) clearTimeout(t.handle);
     timers.current.delete(id);
     setToasts((xs) => xs.filter((x) => x.id !== id));
   }, []);
+
+  const arm = useCallback(
+    (id: number, ms: number) => {
+      const t = timers.current.get(id);
+      if (!t) return;
+      if (t.handle) clearTimeout(t.handle);
+      t.remaining = ms;
+      t.deadline = Date.now() + ms;
+      t.handle = setTimeout(() => dismiss(id), ms);
+    },
+    [dismiss],
+  );
+
+  // WCAG 2.2.1: a toast doesn't disappear while the pointer is on it or its button has keyboard focus.
+  const pause = useCallback((id: number, why: 'hover' | 'focus') => {
+    const t = timers.current.get(id);
+    if (!t) return;
+    t[why] = true;
+    if (t.handle) {
+      clearTimeout(t.handle);
+      t.handle = null;
+      t.remaining = Math.max(0, t.deadline - Date.now());
+    }
+  }, []);
+  const resume = useCallback(
+    (id: number, why: 'hover' | 'focus') => {
+      const t = timers.current.get(id);
+      if (!t) return;
+      t[why] = false;
+      if (!t.hover && !t.focus && !t.handle) arm(id, Math.max(t.remaining, RESUME_MIN_MS));
+    },
+    [arm],
+  );
 
   const push = useCallback(
     (t: Omit<Toast, 'id'>) => {
@@ -39,55 +85,70 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         const rest = xs.filter((x) => !(x.text === t.text && x.tone === t.tone));
         return [...rest.slice(-2), { ...t, id }];
       });
-      const ms = t.action ? 5000 : t.tone === 'bad' ? 4500 : 3000;
-      timers.current.set(id, setTimeout(() => dismiss(id), ms));
+      timers.current.set(id, { handle: null, deadline: 0, remaining: 0, hover: false, focus: false });
+      arm(id, toastMs(t));
     },
-    [dismiss],
+    [arm],
   );
 
   useEffect(() => {
     const map = timers.current;
     return () => {
-      for (const t of map.values()) clearTimeout(t);
+      for (const t of map.values()) if (t.handle) clearTimeout(t.handle);
       map.clear();
     };
   }, []);
 
+  const renderToast = (t: Toast) => (
+    <div
+      key={t.id}
+      data-toast={t.tone}
+      onClick={() => dismiss(t.id)}
+      onMouseEnter={() => pause(t.id, 'hover')}
+      onMouseLeave={() => resume(t.id, 'hover')}
+      onFocus={() => pause(t.id, 'focus')}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) resume(t.id, 'focus');
+      }}
+      className={`animate-pop pointer-events-auto flex w-full max-w-md items-center gap-3 rounded-2xl border px-4 py-3 text-sm font-medium shadow-xl backdrop-blur ${
+        t.tone === 'bad' ? 'border-bad/40 bg-[#3a1015]/95' : t.tone === 'good' ? 'border-good/40 bg-[#0f2d1b]/95' : 'border-line bg-panel/95'
+      }`}
+    >
+      <span className="min-w-0 flex-1">{t.text}</span>
+      {t.action && (
+        <button
+          type="button"
+          className="tap-44 relative shrink-0 rounded-lg bg-white px-2.5 py-1.5 text-xs font-bold text-black"
+          onClick={(e) => {
+            e.stopPropagation();
+            const a = t.action!;
+            dismiss(t.id);
+            if (a.onClick) a.onClick();
+            else if (a.to) nav(a.to);
+          }}
+        >
+          {t.action.label}
+        </button>
+      )}
+    </div>
+  );
+
   return (
     <Ctx.Provider value={push}>
       {children}
+      {/* Two live regions that are always in the page (a region created together with its text is often not
+          read): errors are assertive, everything else polite. The toasts inside have no role of their own, so
+          screen readers announce each one once (a role="alert" inside a polite region was read twice). */}
       <div
-        aria-live="polite"
         data-noprint
-        className="pointer-events-none fixed inset-x-0 top-[max(env(safe-area-inset-top),0.75rem)] z-[60] flex flex-col items-center gap-2 px-3"
+        className="pointer-events-none fixed inset-x-0 top-[max(env(safe-area-inset-top),0.75rem)] z-[60] flex flex-col items-center px-3"
       >
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            role={t.tone === 'bad' ? 'alert' : 'status'}
-            onClick={() => dismiss(t.id)}
-            className={`animate-pop pointer-events-auto flex w-full max-w-md items-center gap-3 rounded-2xl border px-4 py-3 text-sm font-medium shadow-xl backdrop-blur ${
-              t.tone === 'bad' ? 'border-bad/40 bg-[#3a1015]/95' : t.tone === 'good' ? 'border-good/40 bg-[#0f2d1b]/95' : 'border-line bg-panel/95'
-            }`}
-          >
-            <span className="min-w-0 flex-1">{t.text}</span>
-            {t.action && (
-              <button
-                type="button"
-                className="tap-44 relative shrink-0 rounded-lg bg-white px-2.5 py-1.5 text-xs font-bold text-black"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  const a = t.action!;
-                  dismiss(t.id);
-                  if (a.onClick) a.onClick();
-                  else if (a.to) nav(a.to);
-                }}
-              >
-                {t.action.label}
-              </button>
-            )}
-          </div>
-        ))}
+        <div aria-live="assertive" data-testid="toasts-assertive" className="flex w-full flex-col items-center gap-2">
+          {toasts.filter((t) => t.tone === 'bad').map(renderToast)}
+        </div>
+        <div aria-live="polite" data-testid="toasts-polite" className={`flex w-full flex-col items-center gap-2 ${toasts.some((t) => t.tone === 'bad') ? 'mt-2' : ''}`}>
+          {toasts.filter((t) => t.tone !== 'bad').map(renderToast)}
+        </div>
       </div>
     </Ctx.Provider>
   );

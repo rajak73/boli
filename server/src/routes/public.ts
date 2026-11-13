@@ -1,6 +1,7 @@
 // Discovery: home feed, show pages, seller profiles, follow / remind / save, bid history, video tokens.
 import { Router } from 'express';
 import { z } from 'zod';
+import { POLICIES_UPDATED_AT, TERMS_VERSION } from '../config.ts';
 import type { Ctx } from '../context.ts';
 import { authMiddleware } from '../lib/auth.ts';
 import { loadMyBundle } from '../lib/bundle.ts';
@@ -48,6 +49,27 @@ export function publicRoutes(ctx: Ctx, deps: { limiter: RateLimiter }) {
 
   r.get('/categories', (_req, res) => {
     res.json(CATEGORIES);
+  });
+
+  /**
+   * Who runs the marketplace (round 3, contract 1): legal name, address, customer care and the grievance officer
+   * the Consumer Protection (E-Commerce) Rules 2020 require on the site, plus the current policy version. From the
+   * environment (config.platform); the web app's legal pages and Contact page interpolate it.
+   */
+  r.get('/platform', (_req, res) => {
+    const p = ctx.config.platform;
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json({
+      companyLegalName: p.companyLegalName,
+      companyAddress: p.companyAddress,
+      cin: p.cin,
+      gstin: p.gstin,
+      supportEmail: p.supportEmail,
+      supportPhone: p.supportPhone,
+      grievanceOfficer: { name: p.grievanceOfficer.name, email: p.grievanceOfficer.email, phone: p.grievanceOfficer.phone },
+      termsVersion: TERMS_VERSION,
+      policiesUpdatedAt: POLICIES_UPDATED_AT,
+    });
   });
 
   /** The VAPID public key browsers subscribe with (wave 2 G). enabled: false = the server can't push; hide the toggle. */
@@ -220,6 +242,8 @@ export function publicRoutes(ctx: Ctx, deps: { limiter: RateLimiter }) {
   r.get('/sellers/:id', auth.optional, async (req, res) => {
     const { rows } = await ctx.db.query(
       `SELECT s.user_id AS id, s.store_name, s.bio, s.category, s.level, s.founding, s.rating_sum, s.rating_count, s.created_at,
+              s.legal_name, s.gstin, s.pickup_address->>'city' AS pickup_city, s.pickup_address->>'state' AS pickup_state,
+              s.pickup_address->>'pincode' AS pickup_pincode,
               (SELECT COUNT(*)::int FROM follows WHERE seller_id = s.user_id) AS followers,
               (SELECT COUNT(*)::int FROM order_items oi JOIN orders o ON o.id = oi.order_id
                  WHERE o.seller_id = s.user_id AND o.status <> 'refunded') AS items_sold
@@ -239,7 +263,17 @@ export function publicRoutes(ctx: Ctx, deps: { limiter: RateLimiter }) {
       const f = await ctx.db.query('SELECT 1 FROM follows WHERE follower_id=$1 AND seller_id=$2', [req.user.id, req.params.id]);
       isFollowing = f.rows.length > 0;
     }
-    res.json({ ...camel(rows[0]), shows: withViewers(shows), reviews: camel(reviews), isFollowing });
+    // Seller details the E-Commerce Rules require buyers to see (contract 2): legal name (the store name for sellers
+    // who applied before round 3), GSTIN and where the parcel ships from. Never the street address or a phone number.
+    const { legal_name, gstin, pickup_city, pickup_state, pickup_pincode, ...profile } = rows[0];
+    const business = {
+      legalName: legal_name || profile.store_name,
+      gstin: gstin || null,
+      city: pickup_city ?? '',
+      state: pickup_state ?? '',
+      pincode: pickup_pincode ?? '',
+    };
+    res.json({ ...camel(profile), business, shows: withViewers(shows), reviews: camel(reviews), isFollowing });
   });
 
   r.post('/sellers/:id/follow', auth.required, async (req, res) => {

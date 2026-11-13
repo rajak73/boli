@@ -357,7 +357,7 @@ describe('R2: seller, admin, order and withdrawal routes (fix round 1)', () => {
     expect(note?.payload).toMatchObject({ showId, system: true, private: true });
     expect((await one('SELECT COUNT(*)::int AS n FROM chat_messages WHERE show_id = $1', [showId])).n).toBe(0);
 
-    expect((await call('GET', `/api/seller/shows/${showId}/mutes`, seller.token)).body).toEqual([{ userId: viewer.id, handle: 'r2_loud', name: 'r2_loud' }]);
+    expect((await call('GET', `/api/seller/shows/${showId}/mutes`, seller.token)).body).toEqual([{ userId: viewer.id, handle: 'r2_loud' }]); // round 3: no real names (PII sweep)
     expect((await call('DELETE', `/api/seller/shows/${showId}/mute/${viewer.id}`, seller.token)).body).toEqual({ ok: true, unmuted: true });
     expect((await call('GET', `/api/seller/shows/${showId}/mutes`, seller.token)).body).toEqual([]);
     expect((await call('DELETE', `/api/seller/shows/${showId}/mute/${viewer.id}`, seller.token)).body.unmuted).toBe(false);

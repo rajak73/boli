@@ -6,7 +6,7 @@ import { ReasonSheet } from '../../components/seller/ReasonSheet';
 import { useConfirm } from '../../components/seller/useConfirm';
 import { Badge, Button, Card, Empty, Field, Input, PageSpinner, Select, Sheet, Tabs } from '../../components/ui';
 import { get, patch, post } from '../../lib/api';
-import { catLabel, when } from '../../lib/format';
+import { catLabel, dateTimeIst, when } from '../../lib/format';
 import { AuditList, BankReveal, ErrorLine, REFUND_UNSHIPPED_HINT, shouldClose, useAdminAction, type AuditRow } from './shared';
 
 type Status = 'pending' | 'approved' | 'suspended' | 'rejected';
@@ -16,6 +16,11 @@ const MAX_COMMISSION_BPS = 3000;
 export interface AdminSeller {
   userId: string;
   storeName: string;
+  /** Legal name for buyers, receipts and statements (round 3). null for sellers who applied before it was asked. */
+  legalName?: string | null;
+  /** Seller Terms version accepted at application, and when. */
+  sellerTermsVersion?: string | null;
+  sellerTermsAcceptedAt?: string | null;
   handle: string;
   phone: string;
   category: string;
@@ -76,6 +81,7 @@ export function Sellers() {
               {s.strikes > 0 && <Badge tone="bad">{s.strikes} strikes</Badge>}
             </div>
           </div>
+          <div className="text-sm">Legal name: {s.legalName || <span className="text-muted">not given</span>}</div>
           <div className="text-sm text-muted">{catLabel(s.category)} · {s.commissionBps / 100}% · {s.level} · applied {when(s.createdAt)}</div>
           {s.suspendedReason && s.status === 'suspended' && <div className="text-sm text-bad">Suspended: {s.suspendedReason}</div>}
           <Button size="sm" variant={s.status === 'pending' ? 'primary' : 'secondary'} onClick={() => setOpen(s)}>{s.status === 'pending' ? 'Review application' : 'Manage seller'}</Button>
@@ -127,7 +133,9 @@ function SellerDetail({ s, onChanged }: { s: AdminSeller; onChanged: () => void 
     <div className="space-y-4">
       <div className="space-y-1 text-sm">
         <div className="text-muted">{catLabel(s.category)} · +91 {s.phone} · {s.instagram || 'no social link'}</div>
+        <div>Legal name <b className="break-words">{s.legalName || '—'}</b>{!s.legalName && <span className="text-muted"> (applied before legal names were asked; buyers see the store name)</span>}</div>
         <div>PAN {s.pan ?? '—'} · GSTIN {s.gstin ?? '—'}</div>
+        <div className="text-muted">{s.sellerTermsAcceptedAt ? `Seller Terms v${s.sellerTermsVersion ?? '?'} accepted ${dateTimeIst(s.sellerTermsAcceptedAt)}` : 'Seller Terms not accepted yet'}</div>
         <div className="text-muted">Pickup: {s.pickupAddress?.city}, {s.pickupAddress?.state} {s.pickupAddress?.pincode}</div>
         {s.bio && <p className="rounded-lg bg-panel-2 p-2">{s.bio}</p>}
         <div className="text-muted">Status <b className="text-white">{s.status}</b>{s.approvedAt ? ` · approved ${when(s.approvedAt)}` : ''} · {s.strikes} strike{s.strikes === 1 ? '' : 's'}</div>

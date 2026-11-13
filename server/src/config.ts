@@ -47,6 +47,47 @@ export interface WebPushConfig {
   subject: string;
 }
 
+/**
+ * Version of the Terms of Use / Privacy Policy / Seller Terms that users accept now (round 3). Bump it (and
+ * POLICIES_UPDATED_AT) whenever the policy text changes materially, so consent is recorded again.
+ */
+export const TERMS_VERSION = '2026-11-13';
+/** "Last updated" date shown on the legal pages. */
+export const POLICIES_UPDATED_AT = '2026-11-13';
+
+/**
+ * Who runs the marketplace (GET /api/platform, receipts, statements). The Consumer Protection (E-Commerce) Rules
+ * 2020 require the legal name, address, customer care and a grievance officer to be shown. Always from the
+ * environment, never hard-coded; production refuses to boot without the required ones.
+ */
+export interface PlatformInfo {
+  companyLegalName: string;
+  companyAddress: string;
+  /** Corporate Identity Number (or LLPIN) of the operating company. */
+  cin: string | null;
+  /** The platform's own GSTIN (on the "tax invoice for platform services" in seller statements). */
+  gstin: string | null;
+  supportEmail: string;
+  supportPhone: string | null;
+  grievanceOfficer: { name: string; email: string; phone: string | null };
+}
+
+/** Dev defaults: obviously unconfigured, and refused in production. */
+export const DEV_PLATFORM = {
+  companyLegalName: 'Boli Marketplace',
+  companyAddress: 'Registered address not configured',
+  supportEmail: 'support@boli.example',
+  grievanceOfficerName: 'Grievance Officer (not configured)',
+} as const;
+const PLATFORM_REQUIRED_IN_PROD = ['COMPANY_LEGAL_NAME', 'COMPANY_ADDRESS', 'SUPPORT_EMAIL', 'GRIEVANCE_OFFICER_NAME', 'GRIEVANCE_OFFICER_EMAIL'] as const;
+const EMAIL_RE = /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[A-Za-z]{2,}$/;
+/** 15-character GSTIN: state code, PAN, entity number, 'Z', check character. */
+export const GSTIN_RE = /^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/;
+/** CIN (L/U + industry + state + year + type + number) or an LLP's LLPIN (AAA-1234). */
+const CIN_RE = /^(?:[LU]\d{5}[A-Z]{2}\d{4}[A-Z]{3}\d{6}|[A-Z]{3}-\d{4})$/;
+/** A phone number as people write it: +91 80 1234 5678, 1800-123-4567, 080-12345678. */
+const PHONE_RE = /^\+?[\d][\d ()-]{6,18}\d$/;
+
 /** Length in bytes of URL-safe base64 text, or -1 when it isn't URL-safe base64. */
 function base64UrlBytes(v: string): number {
   if (!/^[A-Za-z0-9_-]+={0,2}$/.test(v)) return -1;
@@ -126,6 +167,8 @@ export interface AppConfig {
     strikeWindowDays: number;
     minWithdrawalPaise: number;
   };
+  /** The operating company, customer care and grievance officer (GET /api/platform). */
+  platform: PlatformInfo;
   jobsIntervalMs: number;
   /** Error tracking DSN (optional). Errors go to Sentry when @sentry/node is installed; see lib/observability.ts. */
   sentryDsn?: string;
@@ -164,6 +207,40 @@ function parseCors(v: string | undefined, devMode: boolean): string | string[] |
   if (!s) return devMode ? 'http://localhost:5173' : false;
   const list = s.split(',').map((x) => x.trim()).filter(Boolean);
   return list.length === 1 ? list[0] : list;
+}
+
+/** Format problems in the platform info (any mode: a value that is set must be valid). */
+function platformProblems(p: PlatformInfo): string[] {
+  const out: string[] = [];
+  if (p.companyLegalName.length > 200) out.push('COMPANY_LEGAL_NAME must be at most 200 characters');
+  if (p.companyAddress.length > 500) out.push('COMPANY_ADDRESS must be at most 500 characters');
+  if (!EMAIL_RE.test(p.supportEmail)) out.push('SUPPORT_EMAIL must be an email address, e.g. support@yourdomain.in');
+  if (p.grievanceOfficer.name.length > 120) out.push('GRIEVANCE_OFFICER_NAME must be at most 120 characters');
+  if (!EMAIL_RE.test(p.grievanceOfficer.email)) out.push('GRIEVANCE_OFFICER_EMAIL must be an email address, e.g. grievance@yourdomain.in');
+  if (p.gstin && !GSTIN_RE.test(p.gstin)) out.push('COMPANY_GSTIN must be a 15-character GSTIN, e.g. 29ABCDE1234F1Z5');
+  if (p.cin && !CIN_RE.test(p.cin)) out.push('COMPANY_CIN must be a 21-character CIN (e.g. U74999KA2026PTC123456) or an LLPIN (e.g. ABC-1234)');
+  if (p.supportPhone && !PHONE_RE.test(p.supportPhone)) out.push('SUPPORT_PHONE must be a phone number, e.g. +91 80 1234 5678');
+  if (p.grievanceOfficer.phone && !PHONE_RE.test(p.grievanceOfficer.phone)) {
+    out.push('GRIEVANCE_OFFICER_PHONE must be a phone number, e.g. +91 80 1234 5678');
+  }
+  return out;
+}
+
+/**
+ * Production only: the dev defaults (or example domains) must never reach buyers, receipts or Razorpay's KYC
+ * review. `missing` are the required variables already reported as unset (no second message for those).
+ */
+function platformPlaceholders(p: PlatformInfo, missing: readonly string[]): string[] {
+  const out: string[] = [];
+  const check = (name: string, bad: boolean, message: string) => {
+    if (bad && !missing.includes(name)) out.push(`${name} ${message}`);
+  };
+  const exampleDomain = (email: string) => /@(?:[\w-]+\.)*(?:example|test|invalid|localhost)(?:\.[a-z]+)?$/i.test(email);
+  check('COMPANY_ADDRESS', /not configured/i.test(p.companyAddress), 'is still the "not configured" placeholder: set the registered office address');
+  check('GRIEVANCE_OFFICER_NAME', /not configured/i.test(p.grievanceOfficer.name), 'is still a placeholder: name the grievance officer');
+  check('SUPPORT_EMAIL', exampleDomain(p.supportEmail), 'uses an example domain: set a mailbox people can write to');
+  check('GRIEVANCE_OFFICER_EMAIL', exampleDomain(p.grievanceOfficer.email), 'uses an example domain: set a mailbox people can write to');
+  return out;
 }
 
 export function loadConfig(overrides: Partial<AppConfig> = {}, env: Env = process.env): AppConfig {
@@ -229,6 +306,22 @@ export function loadConfig(overrides: Partial<AppConfig> = {}, env: Env = proces
     problems.push('Web push is half configured: set both VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY (npx web-push generate-vapid-keys), or neither');
   }
 
+  // Who runs the marketplace (round 3): legal pages, receipts, statements. Dev gets obviously-unconfigured defaults.
+  const supportEmail = str('SUPPORT_EMAIL') ?? DEV_PLATFORM.supportEmail;
+  const platform: PlatformInfo = {
+    companyLegalName: str('COMPANY_LEGAL_NAME') ?? DEV_PLATFORM.companyLegalName,
+    companyAddress: str('COMPANY_ADDRESS') ?? DEV_PLATFORM.companyAddress,
+    cin: str('COMPANY_CIN')?.toUpperCase() ?? null,
+    gstin: str('COMPANY_GSTIN')?.toUpperCase() ?? null,
+    supportEmail,
+    supportPhone: str('SUPPORT_PHONE') ?? null,
+    grievanceOfficer: {
+      name: str('GRIEVANCE_OFFICER_NAME') ?? DEV_PLATFORM.grievanceOfficerName,
+      email: str('GRIEVANCE_OFFICER_EMAIL') ?? supportEmail,
+      phone: str('GRIEVANCE_OFFICER_PHONE') ?? null,
+    },
+  };
+
   const base: AppConfig = {
     mode,
     devMode,
@@ -288,6 +381,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}, env: Env = proces
       minWithdrawalPaise: num('MIN_WITHDRAWAL_PAISE', 100_00),
     },
     jobsIntervalMs: num('JOBS_INTERVAL_MS', 60_000),
+    platform,
     sentryDsn: str('SENTRY_DSN'),
   };
   const config: AppConfig = { ...base, ...overrides };
@@ -315,6 +409,8 @@ export function loadConfig(overrides: Partial<AppConfig> = {}, env: Env = proces
     problems.push('TRUSTED_BID_LIMIT_PAISE must be a whole number of paise, at least DEFAULT_BID_LIMIT_PAISE');
   }
 
+  problems.push(...platformProblems(config.platform));
+
   if (!config.devMode) {
     const secret = config.jwtSecret;
     if (!secret) problems.push('JWT_SECRET is required: openssl rand -hex 32');
@@ -322,6 +418,11 @@ export function loadConfig(overrides: Partial<AppConfig> = {}, env: Env = proces
     else if (KNOWN_PLACEHOLDER_SECRETS.has(secret) || /change[-_ ]?me/i.test(secret)) {
       problems.push('JWT_SECRET is a placeholder from the docs; generate one: openssl rand -hex 32');
     }
+    // Consumer Protection (E-Commerce) Rules 2020: the operator's legal name and address, customer care and a
+    // grievance officer must be on the site; Razorpay's KYC also checks them on the Contact / legal pages.
+    const missing = overrides.platform ? [] : PLATFORM_REQUIRED_IN_PROD.filter((name) => !str(name));
+    for (const name of missing) problems.push(`${name} is required in production (shown on the legal pages, receipts and seller statements)`);
+    problems.push(...platformPlaceholders(config.platform, missing));
     if (keyId && keySecret && !webhookSecret) {
       problems.push('RAZORPAY_WEBHOOK_SECRET is required when Razorpay keys are set (payments must be confirmed by webhook)');
     }
@@ -365,5 +466,6 @@ export function describeConfig(c: AppConfig): string[] {
     `Push     : ${c.webPush ? `web push on (${c.webPush.subject})` : 'off (set VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY)'}`,
     `Web app  : ${c.webDistDir ?? 'not served (API only)'}`,
     `Proxy    : trust proxy = ${JSON.stringify(c.trustProxy)}`,
+    `Operator : ${c.platform.companyLegalName}${c.platform.gstin ? ` (GSTIN ${c.platform.gstin})` : ''}; grievance officer ${c.platform.grievanceOfficer.name}`,
   ];
 }

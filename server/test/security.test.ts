@@ -27,6 +27,12 @@ describe('configuration fails closed (PROD-2, SECURITY-3, FLOWS-17, MONEY-6, PRO
     DATABASE_URL: 'postgres://boli:pw@db.internal:5432/boli',
     UPLOADS_DIR: '/var/lib/boli/uploads',
     API_ONLY: '1', // the web-build checks have their own test below
+    // Round 3: the operator's details are required in production (r3-legal.test.ts covers the checks).
+    COMPANY_LEGAL_NAME: 'Boli Marketplace Private Limited',
+    COMPANY_ADDRESS: '2nd Floor, 14 Residency Road, Bengaluru, Karnataka 560025',
+    SUPPORT_EMAIL: 'support@boli.in',
+    GRIEVANCE_OFFICER_NAME: 'Meera Rao',
+    GRIEVANCE_OFFICER_EMAIL: 'grievance@boli.in',
   };
   const problems = (env: Record<string, string | undefined>) => {
     try {

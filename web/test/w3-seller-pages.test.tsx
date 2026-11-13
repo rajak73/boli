@@ -116,11 +116,11 @@ describe('show editor', () => {
     expect(screen.getByText('Unsaved changes')).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText(/Shipping per buyer/), { target: { value: '0' } });
-    fireEvent.change(screen.getByLabelText('Start time'), { target: { value: '2030-01-02T21:00' } });
+    fireEvent.change(screen.getByLabelText('Start time (IST)'), { target: { value: '2030-01-02T21:00' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
     await waitFor(() => expect(api.sent('PATCH', `/seller/shows/${SHOW}`)).toHaveLength(1));
     const body = api.sent('PATCH', `/seller/shows/${SHOW}`)[0].body;
-    expect(body).toEqual({ title: 'New title', shippingFeePaise: 0, scheduledAt: new Date('2030-01-02T21:00').toISOString() });
+    expect(body).toEqual({ title: 'New title', shippingFeePaise: 0, scheduledAt: '2030-01-02T15:30:00.000Z' }); // 9 pm India time, whatever the phone's zone
   });
 
   it('asks before removing an item or cancelling the show', async () => {

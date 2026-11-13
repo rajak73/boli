@@ -5,6 +5,7 @@ import { Badge, Empty, ErrorState, PageSpinner, Thumb } from '../components/ui';
 import { get, tokenStore } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { CATEGORIES, rupees, when } from '../lib/format';
+import { LEGAL_LINKS } from '../lib/platform';
 import { usePageTitle } from '../lib/title';
 
 interface HomeData {
@@ -138,6 +139,27 @@ export function Home() {
           )}
         </div>
       )}
+      <LegalFooter />
     </div>
+  );
+}
+
+/** Small print under the feed: the policies and Contact page, reachable without logging in. */
+function LegalFooter() {
+  return (
+    <footer className="mx-4 mt-2 border-t border-line pb-4 pt-5 text-xs text-muted">
+      <nav aria-label="Legal">
+        <ul className="flex flex-wrap gap-x-4 gap-y-1">
+          {LEGAL_LINKS.map((l) => (
+            <li key={l.to}>
+              <Link to={l.to} className="inline-block py-1.5 hover:text-white">
+                {l.label}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </nav>
+      <p className="mt-2 leading-relaxed">Boli is a marketplace. Items are sold by independent sellers, whose details are on their store page.</p>
+    </footer>
   );
 }

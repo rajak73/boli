@@ -11,6 +11,7 @@ import { createDb, explainDbError, migrate, type Db } from './db/index.ts';
 import { seedDemo } from './db/seed.ts';
 import { authMiddleware } from './lib/auth.ts';
 import { logError } from './lib/observability.ts';
+import './lib/validation.ts'; // plain-sentence zod messages, process-wide
 import { limitRequests, RateLimiter } from './lib/ratelimit.ts';
 import { HttpError, rupees, uid } from './lib/util.ts';
 import { attachRealtime, SOCKET_MAX_BUFFER, type Realtime } from './realtime/socket.ts';

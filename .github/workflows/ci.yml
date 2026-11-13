@@ -72,3 +72,9 @@ jobs:
           JWT_SECRET: ci-only-0123456789abcdef0123456789abcdef
           DATA_ENCRYPTION_KEY: '0000000000000000000000000000000000000000000000000000000000000000'
           UPLOADS_DIR: /tmp/boli-uploads
+          # Production also requires the operator's details (legal pages, receipts, statements).
+          COMPANY_LEGAL_NAME: Boli CI Private Limited
+          COMPANY_ADDRESS: 1 CI Road, Bengaluru, Karnataka 560001
+          SUPPORT_EMAIL: support@boli.in
+          GRIEVANCE_OFFICER_NAME: CI Grievance Officer
+          GRIEVANCE_OFFICER_EMAIL: grievance@boli.in

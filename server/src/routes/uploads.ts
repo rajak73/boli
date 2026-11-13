@@ -99,6 +99,65 @@ export function stripJpegMetadata(buf: Buffer): Buffer {
   return buf;
 }
 
+/** PNG text and EXIF chunks: where editors and some camera apps put GPS coordinates, device names and timestamps. */
+const PNG_METADATA_CHUNKS = new Set(['eXIf', 'tEXt', 'zTXt', 'iTXt', 'tIME']);
+
+/**
+ * Drops metadata chunks (eXIf, tEXt, zTXt, iTXt, tIME) from a PNG and anything appended after IEND, keeping every
+ * image chunk byte for byte (CRCs are per chunk, so nothing needs recomputing). Unchanged if it can't be parsed.
+ */
+export function stripPngMetadata(buf: Buffer): Buffer {
+  if (buf.length < 8 || buf.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') return buf;
+  const kept: Buffer[] = [buf.subarray(0, 8)];
+  let i = 8;
+  while (i + 12 <= buf.length) {
+    const len = buf.readUInt32BE(i);
+    const type = buf.subarray(i + 4, i + 8).toString('latin1');
+    const end = i + 12 + len;
+    if (end > buf.length) return buf;
+    if (!PNG_METADATA_CHUNKS.has(type)) kept.push(buf.subarray(i, end));
+    i = end;
+    if (type === 'IEND') return Buffer.concat(kept);
+  }
+  return buf;
+}
+
+/**
+ * Drops the EXIF and XMP chunks from a WebP (and clears their flags in the VP8X header), rewriting the RIFF size.
+ * Unchanged if it can't be parsed.
+ */
+export function stripWebpMetadata(buf: Buffer): Buffer {
+  if (buf.length < 12 || buf.subarray(0, 4).toString('latin1') !== 'RIFF' || buf.subarray(8, 12).toString('latin1') !== 'WEBP') return buf;
+  const riffEnd = Math.min(buf.length, 8 + buf.readUInt32LE(4));
+  const kept: Buffer[] = [];
+  let i = 12;
+  while (i + 8 <= riffEnd) {
+    const fourcc = buf.subarray(i, i + 4).toString('latin1');
+    const size = buf.readUInt32LE(i + 4);
+    if (i + 8 + size > riffEnd) return buf;
+    const end = Math.min(riffEnd, i + 8 + size + (size & 1)); // chunks are padded to an even size
+    if (fourcc !== 'EXIF' && fourcc !== 'XMP ') {
+      let chunk = buf.subarray(i, end);
+      if (fourcc === 'VP8X' && size >= 1) {
+        chunk = Buffer.from(chunk);
+        chunk[8] &= ~0x0c; // EXIF (0x08) and XMP (0x04) present flags
+      }
+      kept.push(chunk);
+    }
+    i = end;
+  }
+  const body = Buffer.concat(kept);
+  const head = Buffer.alloc(12);
+  head.write('RIFF', 0, 'latin1');
+  head.writeUInt32LE(4 + body.length, 4);
+  head.write('WEBP', 8, 'latin1');
+  return Buffer.concat([head, body]);
+}
+
+/** Every format we accept leaves the server without location or device metadata. */
+const stripMetadata = (buf: Buffer, type: string) =>
+  type === 'image/jpeg' ? stripJpegMetadata(buf) : type === 'image/png' ? stripPngMetadata(buf) : type === 'image/webp' ? stripWebpMetadata(buf) : buf;
+
 export function uploadRoutes(ctx: Ctx, deps: { storage: Storage; limiter: RateLimiter }) {
   const r = Router();
   r.post(
@@ -119,7 +178,7 @@ export function uploadRoutes(ctx: Ctx, deps: { storage: Storage; limiter: RateLi
       const raw = req.body as Buffer;
       if (!ext || !Buffer.isBuffer(raw) || raw.length === 0) throw badRequest('BAD_FILE', 'Upload a JPG, PNG or WebP image');
       if (!looksLikeImage(raw, type)) throw badRequest('BAD_FILE', 'File is not a valid image');
-      const body = type === 'image/jpeg' ? stripJpegMetadata(raw) : raw;
+      const body = stripMetadata(raw, type);
       if (ctx.config.rateLimit) {
         const tier = req.user!.sellerStatus === 'approved' ? QUOTA.seller : QUOTA.buyer;
         const wait = deps.limiter.check(tier.bytes, req.user!.id, body.length);

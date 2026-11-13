@@ -48,13 +48,15 @@ export function verifyToken(secret: string, token: string): TokenClaims | null {
 }
 
 /**
- * Loads the user behind a token. Returns null when the user doesn't exist or, if `tokenVersion`
- * is given, when the token has been revoked (its version is older than users.token_version).
+ * Loads the user behind a token. Returns null when the user doesn't exist, deleted their account (round 3:
+ * DELETE /api/me also bumps token_version, this is the second lock) or, if `tokenVersion` is given, when the
+ * token has been revoked (its version is older than users.token_version). Null means 401 on HTTP and a guest
+ * connection on the socket.
  */
 export async function loadAuthUser(ctx: Ctx, userId: string, tokenVersion?: number): Promise<AuthUser | null> {
   const { rows } = await ctx.db.query(
     `SELECT u.id, u.phone, u.handle, u.name, u.is_admin, u.banned, u.token_version, s.status AS seller_status
-     FROM users u LEFT JOIN sellers s ON s.user_id = u.id WHERE u.id = $1`,
+     FROM users u LEFT JOIN sellers s ON s.user_id = u.id WHERE u.id = $1 AND u.deleted_at IS NULL`,
     [userId],
   );
   const r = rows[0];

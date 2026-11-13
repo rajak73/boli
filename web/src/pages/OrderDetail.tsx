@@ -189,6 +189,12 @@ export function OrderDetail() {
               </>
             )}
           </div>
+          <Link to={`/orders/${o.id}/receipt`} className="flex items-center gap-3 px-3 py-3 text-sm font-semibold">
+            <span aria-hidden="true">🧾</span>
+            <span className="min-w-0 flex-1">Order receipt</span>
+            <span className="text-xs font-normal text-muted">View · print</span>
+            <span className="text-muted" aria-hidden="true">›</span>
+          </Link>
         </Card>
 
         {a && (

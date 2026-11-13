@@ -133,6 +133,47 @@ export function SellerProfile() {
           </div>
         ) : <p className="text-sm text-muted">No reviews yet.</p>}
       </section>
+      <SellerBusiness business={s.business} />
     </div>
+  );
+}
+
+export interface SellerBusinessInfo {
+  legalName?: string | null;
+  gstin?: string | null;
+  city?: string | null;
+  state?: string | null;
+  pincode?: string | null;
+}
+
+/**
+ * Who the buyer is contracting with (Consumer Protection (E-Commerce) Rules, 2020): legal name, GSTIN and where the
+ * seller ships from. Never a phone number or street address. Hidden when an older server sends no `business`.
+ */
+export function SellerBusiness({ business: b }: { business?: SellerBusinessInfo | null }) {
+  if (!b || typeof b !== 'object' || !b.legalName) return null;
+  const place = [b.city, [b.state, b.pincode].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+  const row = (label: string, value: string) => (
+    <div className="flex justify-between gap-3 py-2 first:pt-0 last:pb-0">
+      <dt className="shrink-0 text-muted">{label}</dt>
+      <dd className="min-w-0 text-right font-medium [overflow-wrap:anywhere]">{value}</dd>
+    </div>
+  );
+  return (
+    <section aria-labelledby="seller-business-h" className="px-4 pb-6">
+      <h3 id="seller-business-h" className="mb-3 font-bold">Seller details</h3>
+      <div className="rounded-xl border border-line bg-panel p-3 text-sm">
+        <dl className="divide-y divide-line">
+          {row('Legal name', b.legalName)}
+          {row('GSTIN', b.gstin || 'Not provided')}
+          {place && row('Ships from', place)}
+        </dl>
+      </div>
+      <p className="mt-2 text-xs leading-relaxed text-muted">
+        Items are sold by this seller; Boli is the marketplace. See our{' '}
+        <Link to="/legal/refunds" className="font-semibold text-white/80 underline underline-offset-2">buyer protection</Link> and{' '}
+        <Link to="/contact" className="font-semibold text-white/80 underline underline-offset-2">grievance contacts</Link>.
+      </p>
+    </section>
   );
 }

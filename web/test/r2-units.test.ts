@@ -113,14 +113,15 @@ describe('service worker: no double alert while Boli is on screen', () => {
     return { push, shown };
   }
 
-  it('a focused, visible Boli tab gets won/shipped/live in the app only; outbid and the 15-minute reminder still show', async () => {
+  it('a focused, visible Boli tab gets won/shipped/live/starting-soon in the app only; outbid still shows', async () => {
     const sw = loadSw([{ url: 'https://boli.in/show/s1', focused: true, visibilityState: 'visible' }]);
     await sw.push({ kind: 'won', title: 'You won!', url: '/orders/o1' });
     await sw.push({ kind: 'shipped', title: 'Shipped', url: '/orders/o1' });
     await sw.push({ kind: 'show_live', title: 'Live now', url: '/show/s2' });
     await sw.push({ kind: 'outbid', title: 'You’ve been outbid', url: '/show/s1' });
     await sw.push({ kind: 'show_starting', title: 'Live in 15 min', url: '/show/s3' });
-    expect(sw.shown).toEqual(['You’ve been outbid', 'Live in 15 min']);
+    // Round 3 (contract 10): the 15-minute reminder now has an in-app twin (a notification row + live toast).
+    expect(sw.shown).toEqual(['You’ve been outbid']);
   });
 
   it('a background or hidden tab (or none) still gets every notification', async () => {

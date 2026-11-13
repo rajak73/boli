@@ -142,7 +142,8 @@ async function makeOrder(buyer: string, opts: { status: string; slaFlagged?: boo
   return orderId;
 }
 /** A fresh onboarded buyer with an address and `walletPaise` in the wallet; returns the handle. */
-async function makeBuyer(walletPaise: number) {
+/** `cooled`: the top-up is 8 days old, past the 7-day withdrawal cooling (GET /wallet withdrawablePaise). */
+async function makeBuyer(walletPaise: number, opts: { cooled?: boolean } = {}) {
   fixtureN += 1;
   const id = randomUUID();
   const handle = `buyer_${fixtureN}_${id.slice(0, 6)}`;
@@ -152,12 +153,14 @@ async function makeBuyer(walletPaise: number) {
     [id, `93${String(10_000_000 + fixtureN).slice(-8)}`, handle],
   );
   if (walletPaise) {
+    const topupId = randomUUID();
     await db().tx((q) =>
-      postTxn(q, 'topup', { type: 'topup', id: randomUUID() }, [
+      postTxn(q, 'topup', { type: 'topup', id: topupId }, [
         { account: acct.gateway, amount: -walletPaise },
         { account: acct.wallet(id), amount: walletPaise },
       ]),
     );
+    if (opts.cooled) await db().query(`UPDATE ledger_txns SET created_at = now() - interval '8 days' WHERE ref_type = 'topup' AND ref_id = $1`, [topupId]);
   }
   return handle;
 }
@@ -525,7 +528,7 @@ describe('wallet', () => {
       }
       return undefined;
     });
-    await renderAt('/wallet', await makeBuyer(10_000_00));
+    await renderAt('/wallet', await makeBuyer(10_000_00, { cooled: true }));
     fireEvent.click(await screen.findByRole('button', { name: /Withdraw to UPI/ }));
     let sheet = screen.getByRole('dialog', { name: 'Withdraw to UPI' });
     const amount = within(sheet).getByLabelText('Amount to withdraw in rupees') as HTMLInputElement;
@@ -562,7 +565,7 @@ describe('wallet', () => {
       if (method === 'GET') return json([]);
       return json({ code: 'TOO_MANY_PENDING', error: '3 withdrawals are already in progress. Wait for one to be paid first.' }, 409);
     });
-    await renderAt('/wallet', await makeBuyer(10_000_00));
+    await renderAt('/wallet', await makeBuyer(10_000_00, { cooled: true }));
     fireEvent.click(await screen.findByRole('button', { name: /Withdraw to UPI/ }));
     fireEvent.change(screen.getByLabelText(/UPI ID/), { target: { value: 'rohan@ybl' } });
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }));

@@ -161,3 +161,28 @@ export function bidRoom(m: { bidLimitPaise?: number | null; exposurePaise?: numb
   const used = Math.max(0, Math.round(m.exposurePaise ?? 0));
   return { limit, used, left: Math.max(0, limit - used), pct: limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 100 };
 }
+
+// Seller start-time inputs (<input type="datetime-local">) are India time on every phone, like every time shown.
+/** A moment as a datetime-local value in IST: "2026-11-13T21:00". "" for a bad date. */
+export function istInputValue(at: string | number | Date): string {
+  const d = new Date(at);
+  if (!Number.isFinite(d.getTime())) return '';
+  return new Date(d.getTime() + IST_OFFSET_MS).toISOString().slice(0, 16);
+}
+
+/** A datetime-local value read as IST ("2026-11-13T21:00" is 15:30 UTC), or null when it isn't one. */
+export function istInputToDate(value: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value ?? '');
+  if (!m) return null;
+  const [y, mo, d, h, mi] = m.slice(1).map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return null;
+  return new Date(Date.UTC(y, mo - 1, d, h, mi) - IST_OFFSET_MS);
+}
+
+/** Today at `hour`:00 IST, or tomorrow's if that has passed (the default start for a new show). */
+export function nextIstAt(hour = 21, now: number = Date.now()): Date {
+  const ist = new Date(now + IST_OFFSET_MS);
+  let t = Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate(), hour, 0) - IST_OFFSET_MS;
+  if (t < now) t += 86_400_000;
+  return new Date(t);
+}

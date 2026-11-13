@@ -104,7 +104,7 @@ describe('exports and parsing', () => {
 
   it('seller application checks bank details and the confirmation', () => {
     const base = {
-      storeName: 'Diecast Dada', bio: '', instagram: '', category: 'diecast', pan: 'ABCDE1234F', gstin: '',
+      storeName: 'Diecast Dada', legalName: 'Arjun Mehta', bio: '', instagram: '', category: 'diecast', pan: 'ABCDE1234F', gstin: '',
       bankAccountName: 'Arjun Mehta', bankAccount: '123456789012', bankAccountConfirm: '123456789012', bankIfsc: 'HDFC0001234',
       pickupName: 'Arjun', pickupPhone: '9000000001', line1: '12 MG Road', city: 'Bengaluru', state: 'Karnataka', pincode: '560102',
     };

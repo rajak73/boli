@@ -10,7 +10,7 @@ import { useConfirm } from '../../components/seller/useConfirm';
 import { Badge, Button, Card, ErrorState, Field, Input, PageSpinner, Textarea, Thumb, TopBar } from '../../components/ui';
 import { useToast } from '../../components/toast';
 import { del, get, patch, post, uploadImage } from '../../lib/api';
-import { rupees, when } from '../../lib/format';
+import { istInputToDate, istInputValue, rupees, when } from '../../lib/format';
 
 const MAX_SHIPPING_PAISE = 500_00;
 
@@ -21,10 +21,8 @@ interface ShowEdit {
   shipping: string;
 }
 
-const toLocalInput = (iso: string) => {
-  const d = new Date(iso);
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-};
+/** The start-time field shows and takes India time on every phone (lib/format istInputValue). */
+const toLocalInput = (iso: string) => istInputValue(iso);
 const editFromShow = (s: SellerShow): ShowEdit => ({
   title: s.title,
   description: s.description ?? '',
@@ -40,8 +38,8 @@ function showPatch(show: SellerShow, e: ShowEdit): { body: Record<string, unknow
   if (title !== show.title) body.title = title;
   if (e.description.trim() !== (show.description ?? '')) body.description = e.description.trim();
   if (e.scheduledAt !== toLocalInput(show.scheduledAt)) {
-    const at = new Date(e.scheduledAt);
-    if (Number.isNaN(at.getTime())) return { body, problem: 'Pick a start time.' };
+    const at = istInputToDate(e.scheduledAt);
+    if (!at) return { body, problem: 'Pick a start time.' };
     if (at.getTime() < Date.now() - 5 * 60_000) return { body, problem: 'The new start time is in the past.' };
     body.scheduledAt = at.toISOString();
   }
@@ -184,7 +182,7 @@ export function ShowEditor() {
               <Field label="Title"><Input value={edit.title} maxLength={100} onChange={(e) => setEdit({ ...edit, title: e.target.value })} /></Field>
               <Field label="Description"><Textarea value={edit.description} maxLength={1000} onChange={(e) => setEdit({ ...edit, description: e.target.value })} /></Field>
               <div className="grid grid-cols-2 gap-2">
-                <Field label="Start time"><Input type="datetime-local" value={edit.scheduledAt} onChange={(e) => setEdit({ ...edit, scheduledAt: e.target.value })} /></Field>
+                <Field label="Start time (IST)"><Input type="datetime-local" value={edit.scheduledAt} onChange={(e) => setEdit({ ...edit, scheduledAt: e.target.value })} /></Field>
                 <Field label="Shipping per buyer (₹)"><Input inputMode="decimal" value={edit.shipping} onChange={(e) => setEdit({ ...edit, shipping: cleanRupeeInput(e.target.value) })} /></Field>
               </div>
               {problem && <p className="text-sm text-bad">{problem}</p>}

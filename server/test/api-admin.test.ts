@@ -157,7 +157,7 @@ describe('admin console money paths', () => {
     const t = await login('9123456781');
     await call('PATCH', '/api/me', t, { name: 'Stamp Seller', handle: 'stamp_seller', isAdult: true, onboarded: true });
     const apply = await call('POST', '/api/seller/apply', t, {
-      storeName: 'Stamp Corner', category: 'coins_notes', pan: 'ABCDE1234F', bankAccount: '123456789012',
+      storeName: 'Stamp Corner', legalName: 'Stamp Seller', acceptedSellerTermsVersion: '2026-11-13', category: 'coins_notes', pan: 'ABCDE1234F', bankAccount: '123456789012',
       bankAccountName: 'Stamp Seller', bankIfsc: 'SBIN0001234',
       pickupAddress: { name: 'Stamp Seller', phone: '9123456781', line1: '1 MG Road', city: 'Delhi', state: 'Delhi', pincode: '110001' },
     });

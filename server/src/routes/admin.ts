@@ -125,14 +125,14 @@ export function adminRoutes(ctx: Ctx) {
   });
 
   // ---------------------------------------------------------------- sellers
-  const SELLER_COLS = `s.user_id, s.store_name, s.bio, s.instagram, s.category, s.pan, s.gstin, s.bank_account_last4, s.bank_ifsc,
+  const SELLER_COLS = `s.user_id, s.store_name, s.legal_name, s.seller_terms_version, s.seller_terms_accepted_at, s.bio, s.instagram, s.category, s.pan, s.gstin, s.bank_account_last4, s.bank_ifsc,
     s.bank_account_name, s.pickup_address, s.status, s.level, s.founding, s.commission_bps, s.rating_sum, s.rating_count,
     s.review_note, s.suspended_reason, s.created_at, s.approved_at, s.reinstated_at, s.shipping_fee_paise,
     u.phone, u.handle, u.strikes, (s.bank_account_enc IS NOT NULL) AS has_full_bank,
     ${liveBlockedUntilSql('s.user_id')} AS live_blocked_until, ${bankChangedAtSql('s.user_id')} AS bank_changed_at`;
 
   r.get('/sellers', async (req, res) => {
-    const status = z.enum(['pending', 'approved', 'rejected', 'suspended']).catch('pending').parse(req.query.status);
+    const status = z.enum(['pending', 'approved', 'rejected', 'suspended', 'closed']).catch('pending').parse(req.query.status);
     const { rows } = await ctx.db.query(
       `SELECT ${SELLER_COLS} FROM sellers s JOIN users u ON u.id = s.user_id WHERE s.status = $1 ORDER BY s.created_at`,
       [status],

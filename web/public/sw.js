@@ -1,7 +1,9 @@
 /* Boli service worker: web push only (no offline caching, so a deploy is never hidden behind a stale cache).
  *
  * Push payload (JSON, sent by server/src/services/push.ts):
- *   { title, body?, url?, tag?, icon?, image? }
+ *   { kind?, title, body?, url?, tag?, icon?, image? }
+ * `kind` is the notification kind (won, shipped, show_live, show_starting, outbid, ...): kinds the open app announces
+ * itself are skipped while a Boli window is focused (IN_APP_KINDS below).
  * `url` is a same-origin path such as /show/<id> or /orders/<id>; anything else opens the home page.
  * A `tag` replaces an older notification with the same tag (e.g. repeated outbids on one item).
  */
@@ -16,8 +18,11 @@ function safePath(u) {
   return u;
 }
 
-/** Push kinds that the open app also announces itself (auth.tsx notify toasts, the live room). */
-const IN_APP_KINDS = new Set(['won', 'shipped', 'show_live']);
+/**
+ * Push kinds that the open app also announces itself (auth.tsx notify toasts, the live room). show_starting: the
+ * 15-minute reminder also writes an in-app notification and its live "notify" event (round 3, contract 10).
+ */
+const IN_APP_KINDS = new Set(['won', 'shipped', 'show_live', 'show_starting']);
 
 /** A Boli window that is visible and focused right now, if any. */
 async function focusedWindow() {
@@ -69,8 +74,7 @@ self.addEventListener('push', (event) => {
     (async () => {
       // Someone looking at Boli right now already gets these in the app (a toast, or the live room's "You won!"):
       // don't add an OS alert on top. Chrome allows skipping showNotification while a window is focused.
-      // Outbid pushes are sent only when the socket is down, and the 15-minute reminder has no in-app twin, so
-      // those always show.
+      // Outbid pushes are sent only when the socket is down, so those always show.
       if (IN_APP_KINDS.has(p.kind) && (await focusedWindow())) return;
       await self.registration.showNotification(title, options);
     })(),

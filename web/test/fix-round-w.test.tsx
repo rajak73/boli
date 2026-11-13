@@ -251,6 +251,6 @@ describe('log out of all devices (SECURITY-18)', () => {
     fireEvent.click(within(ask).getByRole('button', { name: 'Log out everywhere' }));
     await waitFor(() => expect(fake.sent('POST', '/auth/logout-all')).toHaveLength(1));
     await waitFor(() => expect(router.state.location.pathname).toBe('/'));
-    expect(tokenStore.get()).toBeNull();
+    await waitFor(() => expect(tokenStore.get()).toBeNull()); // dropped once Me has left the screen (round 3)
   });
 });

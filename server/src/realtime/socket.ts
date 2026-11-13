@@ -13,6 +13,7 @@ import { logError, type ErrorContext } from '../lib/observability.ts';
 import { clientIp, TokenBucket, type TrustFn } from '../lib/ratelimit.ts';
 import { camel, HttpError, UUID_RE } from '../lib/util.ts';
 import { BidError } from '../services/auction.ts';
+import '../lib/validation.ts'; // plain-sentence zod messages in acks too (also installed by app.ts)
 import { showRoom, userRoom } from '../services/emitter.ts';
 import { postChatMessage, postSystemMessage } from '../services/shows.ts';
 

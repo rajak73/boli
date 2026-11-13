@@ -23,9 +23,9 @@ const num = (...vs: unknown[]) => {
   return 0;
 };
 
-/** The current month as YYYY-MM in the viewer's time zone. */
+/** The current month as YYYY-MM in India time (statement months are IST months, whatever the phone's zone). */
 export function thisMonth(now = new Date()) {
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  return new Date(now.getTime() + 330 * 60_000).toISOString().slice(0, 7);
 }
 
 /**
@@ -43,15 +43,18 @@ export function statementTotals(data: unknown): StatementTotals {
     return k ? num(t[k]) : sum(...lineKeys);
   };
   const payoutKey = ['payoutsPaise', 'payouts'].find((x) => typeof t[x] === 'number');
+  // Round 3 contract (orderCount, itemsTotalPaise, shippingPaise, sellerNetPaise) first; older key names as a fallback.
+  const has = (k: string) => typeof t[k] === 'number';
+  const grossNew = has('itemsTotalPaise') && has('shippingPaise') ? num(t.itemsTotalPaise) + num(t.shippingPaise) - num(t.refundedPaise) : null;
   return {
-    orders: typeof t.orders === 'number' ? t.orders : lines.length,
-    gross: pick(['grossPaise', 'gross', 'gmv'], ['grossPaise']),
+    orders: has('orderCount') ? num(t.orderCount) : typeof t.orders === 'number' ? t.orders : lines.length,
+    gross: has('grossPaise') || grossNew === null ? pick(['grossPaise', 'gross', 'gmv'], ['grossPaise']) : grossNew,
     // Partial refunds on completed orders plus orders refunded in full during the month.
     refunded: pick(['refundedPaise', 'refunded'], ['refundedPaise']) + num(t.refundedOrdersPaise),
     commission: pick(['commissionPaise', 'commission'], ['commissionPaise']),
     gst: pick(['gstPaise', 'gst'], ['gstPaise']),
     tds: pick(['tdsPaise', 'tds'], ['tdsPaise']),
-    net: pick(['netPaise', 'net', 'sellerNet'], ['netPaise', 'sellerNetPaise']),
+    net: pick(['sellerNetPaise', 'netPaise', 'net', 'sellerNet'], ['sellerNetPaise', 'netPaise']),
     payouts: payoutKey ? num(t[payoutKey]) : null,
   };
 }
@@ -101,7 +104,7 @@ export function Statements() {
     <Card className="space-y-3 p-4">
       <div>
         <h3 className="font-bold">Monthly statement</h3>
-        <p className="text-xs text-muted">Sales, commission, GST and TDS for your accountant. Download the CSV for the order-wise detail.</p>
+        <p className="text-xs text-muted">Quick totals and the CSV for your accountant. For a printable statement with the tax invoice, open Monthly statements above.</p>
       </div>
       <div className="flex items-center gap-2">
         <Input type="month" aria-label="Statement month" value={month} max={thisMonth()} onChange={(e) => setMonth(e.target.value)} className="min-w-0 flex-1" />

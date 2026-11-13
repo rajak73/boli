@@ -15,6 +15,12 @@ interface WalletData {
   provider: 'razorpay' | 'dev';
   holds: WalletHold[];
   history: WalletHistoryRow[];
+  /** What may leave the wallet now (top-ups cool for 7 days first). Absent from older servers. */
+  withdrawablePaise?: number | null;
+  /** Recent top-up money still cooling. */
+  coolingPaise?: number | null;
+  /** When the oldest cooling top-up becomes withdrawable (ISO), or null. */
+  nextReleaseAt?: string | null;
 }
 
 export interface WalletHold {
@@ -185,6 +191,7 @@ export function WalletPage() {
             <span>Balance {rupees(data.balance)}</span>
             {data.held > 0 && <span>Held in bids {rupees(data.held)}</span>}
             {pendingOut > 0 && <span>{rupees(pendingOut)} on the way to your UPI</span>}
+            {typeof data.withdrawablePaise === 'number' && (data.coolingPaise ?? 0) > 0 && <span>{rupees(Math.max(0, data.withdrawablePaise))} can be withdrawn now</span>}
           </div>
           <Button size="sm" variant="secondary" className="mt-4" disabled={data.available <= 0} onClick={() => setWithdrawOpen(true)}>
             🏦 Withdraw to UPI
@@ -300,6 +307,9 @@ export function WalletPage() {
       <WithdrawSheet
         open={withdrawOpen}
         available={data.available}
+        withdrawable={data.withdrawablePaise}
+        coolingPaise={data.coolingPaise}
+        nextReleaseAt={data.nextReleaseAt}
         onClose={() => setWithdrawOpen(false)}
         onDone={async (paise, upiId) => {
           setWithdrawOpen(false);
@@ -416,14 +426,30 @@ function WithdrawalsList({
   );
 }
 
+/** "in 12 min" · "today 9:00 pm" · "on Sat, 14 Nov, 8:00 pm": when cooling money frees up, for a sentence. */
+export function releasePhrase(iso: string | null | undefined): string {
+  const at = when(iso);
+  if (!at) return '';
+  if (/^in /.test(at)) return at;
+  if (/^(Today|Tomorrow)\b/.test(at)) return at.charAt(0).toLowerCase() + at.slice(1);
+  return `on ${at}`;
+}
+
 export function WithdrawSheet({
   open,
   available,
+  withdrawable,
+  coolingPaise,
+  nextReleaseAt,
   onClose,
   onDone,
 }: {
   open: boolean;
   available: number;
+  /** GET /wallet withdrawablePaise: the most that can leave now. Unknown on older servers. */
+  withdrawable?: number | null;
+  coolingPaise?: number | null;
+  nextReleaseAt?: string | null;
   onClose: () => void;
   onDone: (amountPaise: number, upiId: string) => unknown;
 }) {
@@ -439,7 +465,11 @@ export function WithdrawSheet({
    * refusal told us. Until then the wallet's available balance is the best guess.
    */
   const [serverCap, setServerCap] = useState<number | null>(null);
-  const maxOut = Math.max(0, serverCap === null ? available : Math.min(available, serverCap));
+  const known = typeof withdrawable === 'number' && Number.isFinite(withdrawable) ? Math.max(0, withdrawable) : null;
+  const upFront = Math.max(0, known === null ? available : Math.min(available, known));
+  const maxOut = Math.max(0, serverCap === null ? upFront : Math.min(upFront, serverCap));
+  const cooling = Math.max(0, coolingPaise ?? 0);
+  const capped = maxOut < available;
 
   useEffect(() => {
     if (!open) return;
@@ -448,7 +478,7 @@ export function WithdrawSheet({
     setUpiBlurred(false);
     setError(null);
     setServerCap(null);
-    setAmount(available > 0 ? rupeesInput(Math.min(available, WITHDRAW_MAX_PAISE)) : '');
+    setAmount(upFront > 0 ? rupeesInput(Math.min(upFront, WITHDRAW_MAX_PAISE)) : '');
     setUpi((u) => u || rememberedUpi());
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -462,7 +492,7 @@ export function WithdrawSheet({
         ? `The minimum withdrawal is ${rupees(minPaise)}`
         : paise > maxOut
           ? maxOut > 0
-            ? `You can withdraw up to ${rupees(maxOut)}${serverCap !== null && serverCap < available ? ' right now' : ''}`
+            ? `You can withdraw up to ${rupees(maxOut)}${capped ? ' right now' : ''}`
             : 'Nothing can be withdrawn right now'
           : paise > WITHDRAW_MAX_PAISE
             ? `You can withdraw up to ${rupees(WITHDRAW_MAX_PAISE)} at a time`
@@ -507,7 +537,16 @@ export function WithdrawSheet({
             if (ok) setStep('confirm');
           }}
         >
-          <p className="text-sm text-muted">Money you don’t need for bidding goes back to your bank through UPI. You can withdraw up to {rupees(maxOut)}.</p>
+          <p className="text-sm text-muted">
+            Money you don’t need for bidding goes back to your bank through UPI.{' '}
+            {maxOut <= 0 ? 'Nothing can be withdrawn at the moment.' : capped ? `Up to ${rupees(maxOut)} can be withdrawn now.` : `You can withdraw up to ${rupees(maxOut)}.`}
+          </p>
+          {cooling > 0 && (
+            <p className="rounded-xl bg-gold/10 p-3 text-sm text-gold">
+              {rupees(cooling)} you added in the last 7 days can’t be withdrawn yet (this protects you if a card or UPI account is misused).
+              {nextReleaseAt ? ` More becomes available ${releasePhrase(nextReleaseAt)}.` : ''} You can still bid with it.
+            </p>
+          )}
           <Field label="Amount (₹)" error={amountFieldError}>
             <div className="flex gap-2">
               <Input inputMode="decimal" aria-label="Amount to withdraw in rupees" value={amount} onChange={(e) => setAmount(cleanRupeesTyping(e.target.value))} aria-invalid={!!amountFieldError} />

@@ -168,7 +168,7 @@ describe('Boli API end-to-end', () => {
     const bad = await call('POST', '/api/seller/apply', t, { storeName: 'Coins Corner' });
     expect(bad.status).toBe(400);
     const ok = await call('POST', '/api/seller/apply', t, {
-      storeName: 'Coins Corner', category: 'coins_notes', pan: 'ABCDE1234F', bankAccount: '123456789012', bankAccountName: 'New Seller', bankIfsc: 'SBIN0001234',
+      storeName: 'Coins Corner', legalName: 'New Seller', acceptedSellerTermsVersion: '2026-11-13', category: 'coins_notes', pan: 'ABCDE1234F', bankAccount: '123456789012', bankAccountName: 'New Seller', bankIfsc: 'SBIN0001234',
       pickupAddress: { name: 'New Seller', phone: '9123456780', line1: '1 MG Road', city: 'Delhi', state: 'Delhi', pincode: '110001' },
     });
     expect(ok.body.status).toBe('pending');

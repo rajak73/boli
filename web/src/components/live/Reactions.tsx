@@ -1,7 +1,8 @@
 // Live reactions (wave 2 H): a tray of five emoji, and the room's reactions floating up over the video.
 //
 // Cheap phones first: at most a handful of floats per 500 ms batch and a hard cap on screen, plain CSS
-// animations (the global reduced-motion rule stops them), and no state updates per frame.
+// animations, and no state updates per frame. With "reduce motion" on, nothing floats: a static chip counts the
+// room's recent reactions instead (the global reduced-motion rule would otherwise just hide them).
 // Taps always float right away; at most one per second is sent (the server's limit), and my own sent
 // reactions are taken out of the next batches so they don't float twice.
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
@@ -12,6 +13,39 @@ const FLOAT_MS = 1800;
 const MAX_ON_SCREEN = 16;
 const MAX_PER_BATCH = 6;
 const TRAY_IDLE_MS = 5000;
+/** The reduced-motion chip clears this long after the last reaction. */
+export const CHIP_MS = 4000;
+const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
+
+/** The viewer asked the OS for less motion (kept up to date). */
+export function useReducedMotion() {
+  const read = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && !!window.matchMedia(REDUCED_MOTION)?.matches;
+  const [reduced, setReduced] = useState(read);
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia(REDUCED_MOTION);
+    if (!mq) return;
+    const on = () => setReduced(!!mq.matches);
+    on();
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', on);
+      return () => mq.removeEventListener('change', on);
+    }
+    mq.addListener?.(on);
+    return () => mq.removeListener?.(on);
+  }, []);
+  return reduced;
+}
+
+/** "🔥 12 · 👏 3": the chip's text, biggest first, at most 3 emoji, counts capped at 99+. */
+export function chipText(counts: Partial<Record<ReactionEmoji, number>>): string {
+  return REACTION_EMOJI.map((e) => [e, counts[e] ?? 0] as const)
+    .filter(([, n]) => n > 0)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([e, n]) => `${e} ${n > 99 ? '99+' : n}`)
+    .join(' · ');
+}
 
 interface Float {
   id: number;
@@ -25,6 +59,16 @@ interface Float {
  * Large batches are thinned to `max`, keeping each emoji's share.
  */
 export function floatsForBatch(counts: Partial<Record<ReactionEmoji, number>>, mine: Partial<Record<ReactionEmoji, number>>, max = MAX_PER_BATCH): ReactionEmoji[] {
+  const left = othersInBatch(counts, mine);
+  const total = left.reduce((s, [, n]) => s + n, 0);
+  if (total <= max) return left.flatMap(([e, n]) => Array<ReactionEmoji>(n).fill(e));
+  const out: ReactionEmoji[] = [];
+  for (const [e, n] of left) out.push(...Array<ReactionEmoji>(Math.max(1, Math.round((n / total) * max))).fill(e));
+  return out.slice(0, max);
+}
+
+/** A batch's counts without the reactions I sent myself (`mine` is updated in place). */
+export function othersInBatch(counts: Partial<Record<ReactionEmoji, number>>, mine: Partial<Record<ReactionEmoji, number>>): [ReactionEmoji, number][] {
   const left: [ReactionEmoji, number][] = [];
   for (const e of REACTION_EMOJI) {
     let n = counts[e] ?? 0;
@@ -35,11 +79,7 @@ export function floatsForBatch(counts: Partial<Record<ReactionEmoji, number>>, m
     }
     if (n > 0) left.push([e, n]);
   }
-  const total = left.reduce((s, [, n]) => s + n, 0);
-  if (total <= max) return left.flatMap(([e, n]) => Array<ReactionEmoji>(n).fill(e));
-  const out: ReactionEmoji[] = [];
-  for (const [e, n] of left) out.push(...Array<ReactionEmoji>(Math.max(1, Math.round((n / total) * max))).fill(e));
-  return out.slice(0, max);
+  return left;
 }
 
 const STYLE = `
@@ -69,6 +109,12 @@ export const LiveReactions = memo(function LiveReactions({
 }) {
   const [floats, setFloats] = useState<Float[]>([]);
   const [open, setOpen] = useState(false);
+  const reduced = useReducedMotion();
+  const reducedRef = useRef(reduced);
+  reducedRef.current = reduced;
+  // Reduced motion: recent counts shown in a static chip instead of floats.
+  const [chip, setChip] = useState<Partial<Record<ReactionEmoji, number>>>({});
+  const chipTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nextId = useRef(0);
   const lastSent = useRef(-Infinity);
   const mine = useRef<Partial<Record<ReactionEmoji, number>>>({});
@@ -96,7 +142,25 @@ export const LiveReactions = memo(function LiveReactions({
     later(() => setFloats((cur) => cur.filter((f) => !ids.has(f.id))), FLOAT_MS + 600);
   }, []);
 
-  useEffect(() => subscribe((b) => spawn(floatsForBatch(b.counts, mine.current))), [subscribe, spawn]);
+  const count = useCallback((pairs: [ReactionEmoji, number][]) => {
+    if (!pairs.length) return;
+    setChip((c) => {
+      const next = { ...c };
+      for (const [e, n] of pairs) next[e] = (next[e] ?? 0) + n;
+      return next;
+    });
+    if (chipTimer.current) clearTimeout(chipTimer.current);
+    chipTimer.current = setTimeout(() => setChip({}), CHIP_MS);
+  }, []);
+
+  useEffect(
+    () =>
+      subscribe((b) => {
+        if (reducedRef.current) count(othersInBatch(b.counts, mine.current));
+        else spawn(floatsForBatch(b.counts, mine.current));
+      }),
+    [subscribe, spawn, count],
+  );
 
   const armIdle = () => {
     if (idle.current) clearTimeout(idle.current);
@@ -109,12 +173,14 @@ export const LiveReactions = memo(function LiveReactions({
       t.forEach(clearTimeout);
       t.clear();
       if (idle.current) clearTimeout(idle.current);
+      if (chipTimer.current) clearTimeout(chipTimer.current);
     };
   }, []);
 
   const tap = (emoji: ReactionEmoji) => {
     armIdle();
-    spawn([emoji]);
+    if (reducedRef.current) count([[emoji, 1]]);
+    else spawn([emoji]);
     navigator.vibrate?.(8);
     const now = Date.now();
     if (!canSend || now - lastSent.current < SEND_EVERY_MS) return;
@@ -127,6 +193,14 @@ export const LiveReactions = memo(function LiveReactions({
   return (
     <div className="pointer-events-none absolute bottom-full right-3 mb-2 flex flex-col items-end">
       <style>{STYLE}</style>
+      {reduced ? (
+        chipText(chip) ? (
+          // Visual only: a live region here would read out every batch.
+          <div data-testid="reaction-chip" aria-hidden="true" className="mb-1.5 whitespace-nowrap rounded-full bg-black/60 px-2.5 py-1 text-sm font-semibold text-white backdrop-blur">
+            {chipText(chip)}
+          </div>
+        ) : null
+      ) : (
       <div className="relative h-0 w-10" aria-hidden="true">
         {floats.map((f) => (
           <span
@@ -138,6 +212,7 @@ export const LiveReactions = memo(function LiveReactions({
           </span>
         ))}
       </div>
+      )}
       <div className="pointer-events-auto flex items-center gap-1">
         {open && (
           <div role="group" aria-label="Reactions" className="animate-pop flex items-center gap-0.5 rounded-full bg-black/60 px-1 py-0.5 backdrop-blur">

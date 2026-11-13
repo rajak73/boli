@@ -27,6 +27,18 @@ const Studio = lazy(() => import('./pages/seller/Studio').then((m) => ({ default
 const Fulfilment = lazy(() => import('./pages/seller/Fulfilment').then((m) => ({ default: m.Fulfilment })));
 const PackingSlips = lazy(() => import('./pages/seller/PackingSlips').then((m) => ({ default: m.PackingSlips })));
 const AdminPage = lazy(() => import('./pages/admin/Admin').then((m) => ({ default: m.AdminPage })));
+// Legal pages and Contact (round 3, W3a): public, rarely opened, one chunk for all the policies.
+const legal = () => import('./pages/legal');
+const TermsPage = lazy(() => legal().then((m) => ({ default: m.TermsPage })));
+const PrivacyPage = lazy(() => legal().then((m) => ({ default: m.PrivacyPage })));
+const RefundsPage = lazy(() => legal().then((m) => ({ default: m.RefundsPage })));
+const ShippingPage = lazy(() => legal().then((m) => ({ default: m.ShippingPage })));
+const SellerTermsPage = lazy(() => legal().then((m) => ({ default: m.SellerTermsPage })));
+const ProhibitedItemsPage = lazy(() => legal().then((m) => ({ default: m.ProhibitedItemsPage })));
+const ContactPage = lazy(() => import('./pages/Contact').then((m) => ({ default: m.ContactPage })));
+// Printable paperwork (round 3, W3b): rarely opened, so loaded on demand too.
+const OrderReceipt = lazy(() => import('./pages/OrderReceipt').then((m) => ({ default: m.OrderReceipt })));
+const SellerStatements = lazy(() => import('./pages/seller/Statements').then((m) => ({ default: m.SellerStatements })));
 
 function Root() {
   return (
@@ -159,6 +171,14 @@ export const routes: RouteObject[] = [
               { path: '/', element: <Home /> },
               { path: '/search', element: <SearchPage /> },
               { path: '/s/:id', element: <SellerProfile /> },
+              // Public policies (Razorpay KYC and the E-Commerce Rules need them reachable without logging in).
+              { path: '/legal/terms', element: <TermsPage /> },
+              { path: '/legal/privacy', element: <PrivacyPage /> },
+              { path: '/legal/refunds', element: <RefundsPage /> },
+              { path: '/legal/shipping', element: <ShippingPage /> },
+              { path: '/legal/seller-terms', element: <SellerTermsPage /> },
+              { path: '/legal/prohibited-items', element: <ProhibitedItemsPage /> },
+              { path: '/contact', element: <ContactPage /> },
               // Unknown URLs: a real "not found" page (with the tab bar) instead of a silent jump to Home.
               { path: '*', element: <NotFoundPage /> },
               {
@@ -166,6 +186,8 @@ export const routes: RouteObject[] = [
                 children: [
                   { path: '/orders', element: <OrdersPage /> },
                   { path: '/orders/:id', element: <OrderDetail /> },
+                  // The buyer, the order's seller or an admin (the server answers 404 to anyone else).
+                  { path: '/orders/:id/receipt', element: <OrderReceipt /> },
                   { path: '/wallet', element: <WalletPage /> },
                   { path: '/me', element: <MePage /> },
                   { path: '/me/address', element: <AddressPage /> },
@@ -180,7 +202,11 @@ export const routes: RouteObject[] = [
               },
               {
                 element: <RequireAuth seller="fulfilment" />,
-                children: [{ path: '/seller/orders', element: <Fulfilment /> }],
+                children: [
+                  { path: '/seller/orders', element: <Fulfilment /> },
+                  // A suspended seller still needs last month's paperwork.
+                  { path: '/seller/statements', element: <SellerStatements /> },
+                ],
               },
             ],
           },
