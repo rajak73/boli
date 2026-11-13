@@ -102,9 +102,13 @@ describe('realtime socket handlers', () => {
     expect(r.ok).toBe(true);
     const again = await rohan.send('buynow:purchase', tap); // e.g. resent after a reconnect
     expect(again).toEqual(r);
-    await tick();
+    // The announcement goes out after the ack (a chat hiccup must not fail a purchase), so on a networked Postgres it
+    // can land a little later: wait for it, then make sure the retry didn't add a second one.
+    const announced = () => rohan.of('chat:message').filter((m: any) => m.system && m.text.includes('Buy Now'));
+    for (const end = Date.now() + 5000; !announced().length && Date.now() < end; ) await tick(10);
+    await tick(100);
     expect(rohan.of('buynow:update').at(-1)).toMatchObject({ lotId: pack.id, remaining: 9 });
-    expect(rohan.of('chat:message').filter((m: any) => m.system && m.text.includes('Buy Now'))).toHaveLength(1);
+    expect(announced()).toHaveLength(1);
     const { rows } = await rt.db.query('SELECT quantity_sold FROM lots WHERE id=$1', [pack.id]);
     expect(rows[0].quantity_sold).toBe(1);
   });
