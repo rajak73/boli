@@ -214,6 +214,7 @@ log in and make yourself admin (step 5). Then, with the Razorpay **test** keys:
 | **Backups** | Your database provider's automatic backups, plus `deploy/backup.sh` nightly: it dumps the database and, if photos are kept on the server (no S3), archives them too. Run it once by hand first, then add the cron line from the top of the script. Copy `deploy/backups/` off the server too. **Restore** into a new, empty database, never over the live one (the steps are at the top of `deploy/backup.sh`). |
 | **Logs** | `docker compose -f deploy/docker-compose.yml logs -f app` (errors are JSON lines). Admins also get an in-app alert when a background job fails. |
 | **Restart** | `docker compose -f deploy/docker-compose.yml restart app` (same settings). After editing `production.env`, run `deploy/deploy.sh` instead: a restart keeps the old settings. |
+| **Weekly numbers** | Admin → **Growth**: signups, buyers (first-time and repeat), orders, GMV, shows, viewers, sell-through and top sellers, week by week (Monday to Sunday, IST). |
 | **Status** | `docker compose -f deploy/docker-compose.yml ps` and `https://<domain>/api/ready` |
 
 **Run exactly one copy of the app per database.** Live auctions are owned by a single process. A second

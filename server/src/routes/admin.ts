@@ -11,6 +11,7 @@ import { authMiddleware } from '../lib/auth.ts';
 import { decryptField, sellerBankContext } from '../lib/crypto.ts';
 import { badRequest, camel, conflict, forbidden, HttpError, notFound, rupees, uid } from '../lib/util.ts';
 import { bidLimit, bidLimits, type BidLimit } from '../services/auction.ts';
+import { growth } from '../services/growth.ts';
 import { acct, balance, balancesByPrefix, postTxn } from '../services/ledger.ts';
 import {
   bankChangedAtSql,
@@ -110,6 +111,13 @@ export function adminRoutes(ctx: Ctx) {
       tdsPayable: await balance(ctx.db, acct.tds),
       escrowTotal: Object.values(await balancesByPrefix(ctx.db, 'escrow:')).reduce((a, b) => a + b, 0),
     });
+  });
+
+  // ---------------------------------------------------------------- growth (round 7)
+  /** Founder metrics week by week (IST, Monday to Sunday), newest first: ?weeks=1..26, default 8. */
+  r.get('/growth', async (req, res) => {
+    const weeks = z.coerce.number().int().min(1).max(26).catch(8).parse(req.query.weeks ?? 8);
+    res.json(await growth(ctx.db, ctx.clock(), weeks));
   });
 
   // ---------------------------------------------------------------- audit log

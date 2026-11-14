@@ -7,6 +7,7 @@ import { get } from '../../lib/api';
 import { rupees } from '../../lib/format';
 import { Audit } from './Audit';
 import { Disputes } from './Disputes';
+import { Growth } from './Growth';
 import { LiveShows } from './LiveShows';
 import { Payouts, Withdrawals } from './Money';
 import { Late, Orders } from './Orders';
@@ -15,7 +16,7 @@ import { Sellers } from './Sellers';
 import { ErrorLine } from './shared';
 import { Users } from './Users';
 
-const TABS = ['overview', 'sellers', 'live', 'reports', 'disputes', 'orders', 'late', 'withdrawals', 'payouts', 'users', 'audit'] as const;
+const TABS = ['overview', 'growth', 'sellers', 'live', 'reports', 'disputes', 'orders', 'late', 'withdrawals', 'payouts', 'users', 'audit'] as const;
 type Tab = (typeof TABS)[number];
 const isTab = (v: string | null): v is Tab => v !== null && (TABS as readonly string[]).includes(v);
 
@@ -61,6 +62,7 @@ export function AdminPage() {
       <div className="p-4">
         <Tabs value={tab} onChange={setTab} tabs={[
           { id: 'overview', label: 'Overview' },
+          { id: 'growth', label: 'Growth' },
           { id: 'sellers', label: 'Sellers', count: ov?.pendingSellers },
           { id: 'live', label: 'Live', count: ov?.liveShows },
           { id: 'reports', label: 'Reports', count: ov?.openReports },
@@ -74,6 +76,7 @@ export function AdminPage() {
         ]} />
         <div className="mt-5">
           {tab === 'overview' && (ov ? <OverviewTiles ov={ov} /> : ovError ? <ErrorLine text={ovError} onRetry={loadOverview} /> : <PageSpinner />)}
+          {tab === 'growth' && <Growth />}
           {tab === 'sellers' && <Sellers />}
           {tab === 'live' && <LiveShows />}
           {tab === 'reports' && <Reports />}

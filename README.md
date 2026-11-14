@@ -69,6 +69,7 @@ Run `npm run dev -w web -- --host` and open `http://<your-laptop-ip>:5173` on th
 
 **Admin / Trust & Safety**
 - Overview: GMV, commission, GST, TDS, escrow
+- **Growth**: week by week (IST) signups, first-time and repeat buyers, orders, GMV, shows, average peak viewers, sell-through and new sellers; the repeat rate; top sellers of the last 30 days
 - Seller approvals, suspension
 - Live monitoring with a **kill switch**
 - Disputes: refund or reject, strike the seller

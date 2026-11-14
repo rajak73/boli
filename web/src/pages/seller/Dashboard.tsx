@@ -46,6 +46,8 @@ interface ShowRow {
   scheduledAt: string;
   lotCount: number;
   gmv: number;
+  /** Round 6: the most people watching at once (ended shows). */
+  peakViewers?: number;
 }
 
 export function SellerDashboard() {
@@ -238,7 +240,7 @@ function Section({ title, shows, empty }: { title: string; shows: ShowRow[]; emp
             <Link key={s.id} to={s.status === 'live' ? `/seller/shows/${s.id}/studio` : `/seller/shows/${s.id}`} className="flex items-center gap-3 rounded-xl border border-line bg-panel p-3">
               <div className="min-w-0 flex-1">
                 <div className="truncate font-semibold">{s.title}</div>
-                <div className="truncate text-xs text-muted">{when(s.scheduledAt)} · {s.lotCount} items{s.gmv ? ` · ${rupees(s.gmv)} sold` : ''}</div>
+                <div className="truncate text-xs text-muted">{when(s.scheduledAt)} · {s.lotCount} items{s.gmv ? ` · ${rupees(s.gmv)} sold` : ''}{s.status === 'ended' && s.peakViewers ? ` · ${s.peakViewers} peak viewers` : ''}</div>
               </div>
               {s.status === 'live' ? <LiveBadge /> : s.status === 'scheduled' ? <Badge tone="gold">Scheduled</Badge> : s.status === 'cancelled' ? <Badge tone="bad">Cancelled</Badge> : <Badge>Ended</Badge>}
             </Link>
