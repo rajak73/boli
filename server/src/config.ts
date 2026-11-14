@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { databaseHost, DatabaseUrlError, describeDbTls, pgConnection } from './db/tls.ts';
+import { captchaFromEnv, type CaptchaConfig } from './services/captcha.ts';
 import { describeSms, smsFromEnv, type SmsConfig } from './services/sms.ts';
 
 /** The server/ package root (works from src/ and from the compiled dist/). */
@@ -158,6 +159,11 @@ export interface AppConfig {
   webPush?: WebPushConfig;
   /** SMS gateway for login codes (SMS_PROVIDER, services/sms.ts). Required in production; dev mode never texts. */
   sms?: SmsConfig;
+  /**
+   * Round 6: Cloudflare Turnstile keys for the login challenge, asked for only when one phone's code requests come from
+   * several networks (TURNSTILE_SITE_KEY + TURNSTILE_SECRET_KEY, services/captcha.ts). Optional: off when unset.
+   */
+  captcha?: CaptchaConfig;
   /**
    * Admins are alerted (at most once an hour) when more login texts than this went out in the last hour: someone may
    * be draining the SMS balance. Logins are never refused for it. 0 turns the alert off (OTP_SMS_ALERT_PER_HOUR).
@@ -380,6 +386,9 @@ export function inspectConfig(overrides: Partial<AppConfig> = {}, env: Env = pro
   // Login codes by SMS (go-live kit G1): a named provider must be complete, and production must name one.
   const smsEnv = smsFromEnv(env, { required: !devMode && !overrides.sms });
   problems.push(...smsEnv.problems);
+  // The optional login challenge (round 6): both keys or neither.
+  const captchaEnv = captchaFromEnv(env, { allowTestKeys: devMode });
+  problems.push(...captchaEnv.problems);
 
   // Who runs the marketplace (round 3): legal pages, receipts, statements. Dev gets obviously-unconfigured defaults.
   const supportEmail = str('SUPPORT_EMAIL') ?? DEV_PLATFORM.supportEmail;
@@ -427,6 +436,7 @@ export function inspectConfig(overrides: Partial<AppConfig> = {}, env: Env = pro
     },
     webPush,
     sms: smsEnv.sms,
+    captcha: captchaEnv.captcha,
     otpSmsAlertPerHour: num('OTP_SMS_ALERT_PER_HOUR', 500),
     fees: {
       defaultCommissionBps: num('COMMISSION_BPS', 800),
@@ -584,6 +594,7 @@ export function describeConfig(c: AppConfig): string[] {
     `Payments : ${c.razorpay.keyId && c.razorpay.keySecret ? 'Razorpay' : c.devTopups ? 'dev wallet (instant top-ups)' : 'not configured (top-ups disabled)'}`,
     `Push     : ${c.webPush ? `web push on (${c.webPush.subject})` : 'off (set VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY)'}`,
     `SMS      : ${c.devOtp ? 'off (dev mode: fixed OTP, no texts)' : (describeSms(c.sms) ?? 'not configured (OTP logins are refused)')}`,
+    `Login    : ${c.captcha ? 'challenge on (Cloudflare Turnstile, when a phone asks from several networks)' : 'no challenge (TURNSTILE_* unset, optional)'}`,
     `Web app  : ${c.webDistDir ?? 'not served (API only)'}`,
     `Proxy    : trust proxy = ${JSON.stringify(c.trustProxy)}`,
     `Operator : ${c.platform.companyLegalName}${c.platform.gstin ? ` (GSTIN ${c.platform.gstin})` : ''}; grievance officer ${c.platform.grievanceOfficer.name}`,

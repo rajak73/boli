@@ -9,6 +9,7 @@ import { handleLooksLikePhone } from '../lib/moderation.ts';
 import { logError } from '../lib/observability.ts';
 import { tooMany, type LimitHit, type LimitRule, type RateLimiter } from '../lib/ratelimit.ts';
 import { badRequest, HttpError, uid } from '../lib/util.ts';
+import { MAX_TOKEN_LENGTH, PhoneNetworks, type CaptchaVerifier } from '../services/captcha.ts';
 import { createAdminAlert, pushNotifications } from '../services/notifications.ts';
 import { maskPhone, OTP_TTL_MINUTES, SmsError, type SmsSender } from '../services/sms.ts';
 
@@ -31,6 +32,30 @@ const MAX_ATTEMPTS = 5;
 export const OTP_REQUESTS_PER_PHONE_IP_HOUR = 5;
 /** Code requests for one phone from all networks together per hour: only a ceiling against SMS bombing. */
 export const OTP_REQUESTS_PER_PHONE_HOUR = 15;
+/**
+ * Round 6: a code request needs the login challenge once this many OTHER networks asked for a code for the same phone
+ * in the last hour. Home Wi-Fi plus mobile data is two networks, so a person on their own phone never sees it; a third
+ * network asks. Only when the challenge is configured (TURNSTILE_*).
+ */
+export const CHALLENGE_AFTER_NETWORKS = 2;
+/**
+ * Challenge answers checked: each one costs a call to Cloudflare. Mostly per (phone, network), so someone sharing the
+ * owner's carrier IP (CGNAT) can't use up the owner's checks; the per-network ceiling only bounds the Cloudflare calls.
+ */
+const CHALLENGE_RULES: KeyedRule[] = [
+  { name: 'otp-challenge-phone-ip', key: 'phone+ip', max: 10, windowMs: 600_000, message: 'Too many attempts. Try again in a few minutes.' },
+  { name: 'otp-challenge-ip', key: 'ip', max: 300, windowMs: 600_000, message: 'Too many attempts. Try again in a few minutes.' },
+];
+/**
+ * Codes sent for a phone without a checked answer because Cloudflare didn't answer. Fail-open keeps logins working
+ * through a Cloudflare outage, but only this often, so an outage (or a way to provoke one) can't reopen the gap.
+ */
+const UNCHECKED_RULE: KeyedRule = {
+  name: 'otp-challenge-unchecked', key: 'phone', max: 3, windowMs: 3_600_000,
+  message: "We couldn't run the security check. Try again in a few minutes.",
+};
+/** A network where a phone logged in skips the challenge for this long (fix review: owners keep a way in). */
+export const TRUSTED_NETWORK_MS = 30 * 86_400_000;
 /** The window of the SMS volume alert (OTP_SMS_ALERT_PER_HOUR), and the least time between two alerts. */
 export const SMS_ALERT_WINDOW_MS = 3_600_000;
 
@@ -42,8 +67,9 @@ export const SMS_ALERT_WINDOW_MS = 3_600_000;
 // so a login burst during a promotion must not hit them. The cooldown and the tight hourly limit on code requests
 // are per (phone, ip): someone hammering a victim's number from their own network only throttles themselves, so
 // they can't lock the owner out (pre-launch audit login-2). The one limit per phone alone, OTP_REQUESTS_PER_PHONE_HOUR
-// from all networks together, only stops SMS bombing. An attacker on several networks can still use that up; closing
-// it needs a challenge (e.g. Turnstile) once a phone sees requests from several networks.
+// from all networks together, only stops SMS bombing. An attacker on several networks could use that up; round 6
+// closes it with a challenge (Cloudflare Turnstile, services/captcha.ts) once a phone sees requests from several
+// networks: CHALLENGE_AFTER_NETWORKS. It is optional (TURNSTILE_* unset: no challenge, as before).
 type KeyedRule = LimitRule & { key: 'phone' | 'ip' | 'phone+ip'; message?: string };
 /** One code request per phone and network every 30 s. Its window is also the retry hint of a failed send (502 SMS_FAILED). */
 const REQUEST_COOLDOWN: KeyedRule = {
@@ -109,11 +135,51 @@ function sameCode(a: string, b: string) {
  * `sms`: the gateway login codes go out through (app.ts builds it from config.sms). Without one, and outside dev
  * mode, code requests are refused (production can't boot without one).
  */
-export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter; sms?: SmsSender | null }) {
+export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter; sms?: SmsSender | null; captcha?: CaptchaVerifier | null }) {
   const r = Router();
   const auth = authMiddleware(ctx);
   // Dev mode uses a fixed, public code and sends no SMS, so these limits only apply outside it.
   const limitsOn = () => ctx.config.rateLimit && !ctx.config.devOtp;
+  /** Round 6: the networks each phone asked for a code from in the last hour (for the login challenge). */
+  const networks = new PhoneNetworks();
+  /** Round 6: networks each phone logged in from (a correct code), which skip the challenge for TRUSTED_NETWORK_MS. */
+  const trusted = new PhoneNetworks(TRUSTED_NETWORK_MS);
+  let challengeOutageLoggedAt: number | null = null;
+
+  /**
+   * Round 6: asks for the login challenge when this phone's codes were requested from CHALLENGE_AFTER_NETWORKS other
+   * networks in the last hour, unless this network is one the phone logged in from (trusted). Runs before any quota is
+   * recorded, so requests without a valid answer never use up the phone's codes. If Cloudflare doesn't answer, the
+   * request goes on, at most UNCHECKED_RULE.max times per phone an hour: a challenge outage must not become a login
+   * outage, nor reopen the gap.
+   */
+  const challenge = async (req: Request, phone: string) => {
+    const captcha = deps.captcha;
+    if (!captcha || !limitsOn()) return;
+    const ip = req.ip ?? 'unknown';
+    const now = ctx.clock();
+    if (trusted.has(phone, ip, now)) return;
+    if (networks.others(phone, ip, now) < CHALLENGE_AFTER_NETWORKS) return;
+    const raw = req.body?.captchaToken;
+    const token = typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_TOKEN_LENGTH ? raw : null;
+    if (!token) {
+      throw new HttpError(403, 'CAPTCHA_REQUIRED', "Confirm you're a person to get a code.", { siteKey: captcha.siteKey });
+    }
+    enforce(CHALLENGE_RULES, req, phone);
+    const verdict = await captcha.verify(token, ip);
+    if (verdict === 'failed') {
+      throw new HttpError(403, 'CAPTCHA_FAILED', "That check didn't go through. Try it once more.", { siteKey: captcha.siteKey });
+    }
+    if (verdict === 'unavailable') {
+      enforce([UNCHECKED_RULE], req, phone);
+      if (challengeOutageLoggedAt === null || now - challengeOutageLoggedAt > 600_000) {
+        challengeOutageLoggedAt = now;
+        logError('auth', new Error('Cloudflare Turnstile did not answer; login codes are sent without the challenge meanwhile'), {
+          during: 'otp challenge',
+        });
+      }
+    }
+  };
 
   const keyOf = (rule: KeyedRule, req: Request, phone: string) => {
     const ip = req.ip ?? 'unknown';
@@ -163,7 +229,9 @@ export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter; sms?: SmsSend
 
   r.post('/otp/request', async (req, res) => {
     const phone = phoneSchema.parse(req.body?.phone);
+    await challenge(req, phone);
     const hits = enforce(REQUEST_RULES, req, phone);
+    if (limitsOn()) networks.add(phone, req.ip ?? 'unknown', ctx.clock());
     // Dev mode: the fixed DEV_OTP and no text. Everywhere else the code goes out by SMS (services/sms.ts).
     const sms = ctx.config.devOtp ? null : (deps.sms ?? null);
     if (!ctx.config.devOtp && !sms) {
@@ -286,6 +354,8 @@ export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter; sms?: SmsSend
         .query('UPDATE users SET last_ip = $2 WHERE id = $1 AND last_ip IS DISTINCT FROM $2', [out.user.id, req.ip])
         .catch((err) => console.error('[auth] last_ip update failed', err));
     }
+    // Round 6: this network now skips the login challenge for this phone (TRUSTED_NETWORK_MS).
+    if (req.ip) trusted.add(phone, req.ip, ctx.clock());
     // Trust signal (F): which devices this account signs in from (the web app's X-Device-Id header).
     recordDevice(ctx.db, out.user.id, parseDeviceId(req.get('x-device-id')), req.ip).catch((err) =>
       logError('auth', err, { user: out.user.id, during: 'device record' }),

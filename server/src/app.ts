@@ -31,6 +31,7 @@ import { startJobs } from './services/jobs.ts';
 import { countPaidTestTopups, razorpayEnabled, razorpayKeyMode, testMoneyProblem } from './services/payments.ts';
 import { PushService, pushHook, type PushTransport } from './services/push.ts';
 import { postSystemMessage } from './services/shows.ts';
+import { createCaptchaVerifier, type CaptchaTransport } from './services/captcha.ts';
 import { createSmsSender, type SmsTransport } from './services/sms.ts';
 import { createStorage } from './services/storage.ts';
 import { videoEnabled } from './services/video.ts';
@@ -69,6 +70,8 @@ export interface BuildAppOptions {
   pushTransport?: PushTransport;
   /** HTTP to the SMS gateway (tests pass a fake; default: fetch). Only used when SMS_PROVIDER is set. */
   smsTransport?: SmsTransport;
+  /** HTTP to Cloudflare Turnstile (tests pass a fake; default: fetch). Only used when TURNSTILE_* are set. */
+  captchaTransport?: CaptchaTransport;
 }
 
 export interface BuiltApp {
@@ -160,7 +163,14 @@ export async function buildApp(overrides: Partial<AppConfig> = {}, opts: BuildAp
   const isOnline = (userId: string) => ((io.sockets.adapter.rooms.get(userRoom(userId)) as Set<unknown> | undefined)?.size ?? 0) > 0;
   const toPush = pushHook(push, isOnline);
   const emit: Emitter = {
-    toShow: (showId, event, payload) => io.to(showRoom(showId)).emit(event, payload),
+    toShow: (showId, event, payload) => {
+      io.to(showRoom(showId)).emit(event, payload);
+      // Round 6: every way a show ends or is cancelled announces it here; its audience numbers are then final.
+      if (event === 'show:status') {
+        const status = (payload as { status?: unknown } | null)?.status;
+        if (status === 'ended' || status === 'cancelled') realtime?.showClosed(showId);
+      }
+    },
     toUser: (userId, event, payload) => {
       io.to(userRoom(userId)).emit(event, payload);
       toPush(userId, event, payload);
@@ -176,6 +186,10 @@ export async function buildApp(overrides: Partial<AppConfig> = {}, opts: BuildAp
     config,
     emit,
     autoTimers: opts.autoTimers,
+    // Round 6: how many were watching when a lot sold or passed (the seller's show recap).
+    onEnded: (e) => {
+      if (e.result === 'sold' || e.result === 'unsold') realtime?.lotClosed(e.showId, e.lotId);
+    },
     onSold: (r) => {
       postSystemMessage(ctx, r.showId, `🎉 @${r.winner.handle} won ${r.title} for ${rupees(r.price)}`).catch((err) =>
         logError('chat', err, { during: 'win announcement', showId: r.showId }),
@@ -278,7 +292,14 @@ export async function buildApp(overrides: Partial<AppConfig> = {}, opts: BuildAp
   });
 
   const auth = authMiddleware(ctx);
-  app.use('/api/auth', authRoutes(ctx, { limiter, sms: createSmsSender(config.sms, { transport: opts.smsTransport }) }));
+  app.use(
+    '/api/auth',
+    authRoutes(ctx, {
+      limiter,
+      sms: createSmsSender(config.sms, { transport: opts.smsTransport }),
+      captcha: createCaptchaVerifier(config.captcha, { transport: opts.captchaTransport }),
+    }),
+  );
   // Withdrawal routers check auth themselves; the guards here keep them fail-closed regardless.
   // Banned users may withdraw their balance (restricted session, MONEY-11), so this guard lets them through.
   app.use(
@@ -348,6 +369,8 @@ export async function buildApp(overrides: Partial<AppConfig> = {}, opts: BuildAp
       // Let pushes already on their way (e.g. "You won" from the lots just settled) finish, briefly.
       await withTimeout(push.idle(), 3_000).catch(() => undefined);
       push.stop();
+      // Audience numbers still waiting for their next write (round 6), before the database closes.
+      await withTimeout(rt.flushAudience(), 3_000).catch(() => console.error('[shutdown] audience numbers were not written in time'));
       rt.stop();
       if (!opts.io) await new Promise<void>((resolve) => io.close(() => resolve()));
       if (httpServer.listening) await new Promise<void>((resolve) => httpServer.close(() => resolve()));

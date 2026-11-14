@@ -13,6 +13,7 @@ import { logError, type ErrorContext } from '../lib/observability.ts';
 import { clientIp, TokenBucket, type TrustFn } from '../lib/ratelimit.ts';
 import { camel, HttpError, UUID_RE } from '../lib/util.ts';
 import { BidError } from '../services/auction.ts';
+import { AudienceRecorder } from '../services/audience.ts';
 import '../lib/validation.ts'; // plain-sentence zod messages in acks too (also installed by app.ts)
 import { showRoom, userRoom } from '../services/emitter.ts';
 import { recordLinkedAccountRefusal } from '../services/risk.ts';
@@ -111,6 +112,8 @@ export function toFailure(err: unknown, context: ErrorContext = {}): AckPayload 
 export interface RealtimeOptions {
   /** Express' compiled 'trust proxy' predicate, so socket client IPs match req.ip. */
   trustProxy?: TrustFn;
+  /** Round 6: records audience numbers (tests pass one with short timers). Default: one on ctx.db. */
+  audience?: AudienceRecorder;
 }
 
 export interface Realtime {
@@ -121,6 +124,12 @@ export interface Realtime {
   viewerCount(showId: string): number;
   /** Anyone at all is connected to the show's room, the host's Studio included (pre-launch audit firstlaunch-3). */
   roomOccupied(showId: string): boolean;
+  /** Round 6: a lot of this show closed (sold or passed); records the people watching at that moment. */
+  lotClosed(showId: string, lotId: string): void;
+  /** Round 6: the show ended or was cancelled: its audience numbers are written and who joined is forgotten. */
+  showClosed(showId: string): void;
+  /** Round 6: writes the audience numbers still pending (graceful shutdown, before the database closes). */
+  flushAudience(): Promise<void>;
 }
 
 export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {}): Realtime {
@@ -164,6 +173,7 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
     penalties.set(key, ctx.clock() + RATE_PENALTY_MS);
   };
   let draining = false;
+  const audience = opts.audience ?? new AudienceRecorder(ctx.db, ctx.clock);
 
   const viewerCount = (showId: string): number => {
     const members = io.sockets.adapter.rooms.get(showRoom(showId)) as Set<unknown> | undefined;
@@ -190,7 +200,10 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
       showId,
       setTimeout(() => {
         viewerTimers.delete(showId);
-        if (!io.sockets.adapter.rooms.get(showRoom(showId))?.size) hostOf.delete(showId);
+        if (!io.sockets.adapter.rooms.get(showRoom(showId))?.size) {
+          hostOf.delete(showId);
+          audience.emptied(showId);
+        }
         io.to(showRoom(showId)).emit('viewers', { showId, count: ctx.viewerCount(showId) });
       }, 500),
     );
@@ -448,6 +461,11 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
         socket.join(showRoom(showId));
         joined.add(showId);
         broadcastViewers(showId);
+        // Round 6: audience numbers count while the show is scheduled (its waiting room) or live; never the host.
+        const status = rows[0].status;
+        if ((status === 'scheduled' || status === 'live') && user?.id !== rows[0].seller_id) {
+          audience.joined(showId, user ? `u:${user.id}` : `s:${socket.id}`, ctx.viewerCount(showId));
+        }
       }
       const [{ rows: chat }, myBundle] = await Promise.all([
         ctx.db.query(
@@ -613,8 +631,16 @@ export function attachRealtime(io: Server, ctx: Ctx, opts: RealtimeOptions = {})
       for (const t of reactionTimers.values()) clearTimeout(t);
       reactionTimers.clear();
       reactionCounts.clear();
+      audience.stop();
     },
     viewerCount,
     roomOccupied,
+    lotClosed(showId: string, lotId: string) {
+      audience.lotClosed(lotId, ctx.viewerCount(showId));
+    },
+    showClosed(showId: string) {
+      audience.showClosed(showId);
+    },
+    flushAudience: () => audience.close(),
   };
 }

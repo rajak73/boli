@@ -508,6 +508,8 @@ describe('preflight CLI (go-live 3: npm run preflight -w server)', () => {
     'boli-x.livekit.cloud': () => json(200, { rooms: [{ name: 'show-1' }] }),
     'boli-uploads.s3.ap-south-1.amazonaws.com': () => new Response('<ListBucketResult></ListBucketResult>', { status: 200 }),
     'control.msg91.com': () => json(200, { type: 'success', request_id: 'r-42' }),
+    // Round 6: a working secret with the preflight's dummy answer gets "invalid-input-response".
+    'challenges.cloudflare.com': () => json(200, { success: false, 'error-codes': ['invalid-input-response'] }),
   });
 
   const vapid = webpush.generateVAPIDKeys();
@@ -529,6 +531,8 @@ describe('preflight CLI (go-live 3: npm run preflight -w server)', () => {
     VAPID_PUBLIC_KEY: vapid.publicKey,
     VAPID_PRIVATE_KEY: vapid.privateKey,
     VAPID_SUBJECT: 'mailto:ops@boli.in',
+    TURNSTILE_SITE_KEY: '0x4AAAAAAAboliSiteKey',
+    TURNSTILE_SECRET_KEY: '0x4AAAAAAAboliSecretKey',
   };
 
   let migrated: Db;
@@ -594,6 +598,7 @@ describe('preflight CLI (go-live 3: npm run preflight -w server)', () => {
         'boli-x.livekit.cloud: keys accepted (1 room open now)',
         'Bucket boli-uploads at s3.ap-south-1.amazonaws.com reachable with these keys (a listing of 1 object)',
         'Keys valid: a matching P-256 pair (contact mailto:ops@boli.in)',
+        'Login challenge (Cloudflare Turnstile) is on, and Cloudflare accepts TURNSTILE_SECRET_KEY',
       ]),
     );
     expect(ok.some((t) => /^Reachable: PostgreSQL \d+/.test(t))).toBe(true);
@@ -612,6 +617,7 @@ describe('preflight CLI (go-live 3: npm run preflight -w server)', () => {
       'GET api.razorpay.com',
       'GET boli-uploads.s3.ap-south-1.amazonaws.com',
       'POST boli-x.livekit.cloud',
+      'POST challenges.cloudflare.com',
     ]);
     const call = (host: string) => internet.calls.find((c) => new URL(c.url).host === host)!;
     const headers = (host: string) => call(host).init.headers as Record<string, string>;
@@ -628,6 +634,37 @@ describe('preflight CLI (go-live 3: npm run preflight -w server)', () => {
     );
     for (const c of internet.calls) expect(c.init.signal).toBeInstanceOf(AbortSignal);
     expect(formatReport(checks).split('\n').at(-1)).toBe('✓ Nothing blocks going live.');
+  });
+
+  it('checks the login challenge secret with Cloudflare: a refused one is ✗, no answer is ⚠, unset is ⚠ (round 6)', async () => {
+    const run = async (env: Record<string, string | undefined>, cloudflare?: Route) => {
+      const internet = net({ ...happyRoutes(), ...(cloudflare ? { 'challenges.cloudflare.com': cloudflare } : {}) });
+      return { checks: await runPreflight({ env, fetch: internet.fetch, openDb: recorded(migrated).open }), internet };
+    };
+    const ok = await run(FULL);
+    const sent = ok.internet.calls.find((c) => new URL(c.url).host === 'challenges.cloudflare.com')!;
+    expect(sent.url).toBe('https://challenges.cloudflare.com/turnstile/v0/siteverify');
+    expect(Object.fromEntries(new URLSearchParams(String(sent.init.body)))).toEqual({ secret: '0x4AAAAAAAboliSecretKey', response: 'boli-preflight-check' });
+
+    const refused = await run(FULL, () => json(200, { success: false, 'error-codes': ['invalid-input-secret'] }));
+    expect(by(refused.checks, 'fail')).toEqual(['Cloudflare refused TURNSTILE_SECRET_KEY: copy the secret key again from Cloudflare → Turnstile → your widget']);
+    expect(preflightExitCode(refused.checks)).toBe(1);
+
+    // A secret that accepts a made-up answer: Cloudflare's always-pass test key (fix review).
+    const anything = await run(FULL, () => json(200, { success: true }));
+    expect(by(anything.checks, 'fail')).toEqual(["TURNSTILE_SECRET_KEY accepts any answer (a Cloudflare test key?): use your widget's real secret key"]);
+
+    const down = await run(FULL, () => json(503, {}));
+    expect(by(down.checks, 'fail')).toEqual([]);
+    expect(by(down.checks, 'warn')).toEqual(["Couldn't reach Cloudflare to check TURNSTILE_SECRET_KEY (HTTP 503). Logins still work while it's unreachable"]);
+
+    const unset = await run({ ...FULL, TURNSTILE_SITE_KEY: undefined, TURNSTILE_SECRET_KEY: undefined });
+    expect(by(unset.checks, 'warn')).toEqual([
+      "No login challenge: someone on many networks could use up a phone's hourly login codes and lock its owner out for an hour. " +
+        'Free fix: TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY from Cloudflare → Turnstile (docs/GO-LIVE.md step 2)',
+    ]);
+    expect(preflightExitCode(unset.checks)).toBe(0);
+    expect(unset.internet.calls.some((c) => new URL(c.url).host === 'challenges.cloudflare.com')).toBe(false);
   });
 
   it('passes the container CI setup: a new database and no optional integrations are ⚠ notes, exit 0', async () => {

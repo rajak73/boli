@@ -102,6 +102,8 @@ export interface EngineDeps {
   clock?: () => number;
   /** When false, timers are not scheduled (tests call finalizeNow manually). */
   autoTimers?: boolean;
+  /** Called after every lot:ended broadcast (round 6: the audience at the close). Must not throw. */
+  onEnded?: (e: LotEnded) => void;
   /** Called after a lot is sold (e.g. to post "@x won ..." in chat). */
   onSold?: (r: { showId: string; lotId: string; title: string; winner: { id: string; handle: string }; price: number }) => void;
   /** Waits between settlement attempts. Default 0.5s, 1s, 2s, 4s, 8s (one attempt plus five retries). */
@@ -350,6 +352,7 @@ export class AuctionEngine {
   private clock: () => number;
   private autoTimers: boolean;
   private onSold?: EngineDeps['onSold'];
+  private onEnded?: EngineDeps['onEnded'];
   private settleDelays: number[];
   private dbTimeoutMs: number;
   private live = new Map<string, LiveLot>();
@@ -368,6 +371,7 @@ export class AuctionEngine {
     this.clock = deps.clock ?? Date.now;
     this.autoTimers = deps.autoTimers ?? true;
     this.onSold = deps.onSold;
+    this.onEnded = deps.onEnded;
     this.settleDelays = deps.settleRetryDelaysMs ?? DEFAULT_SETTLE_DELAYS;
     this.dbTimeoutMs = deps.dbTimeoutMs ?? 10_000;
   }
@@ -531,6 +535,11 @@ export class AuctionEngine {
   private emitEnded(e: LotEnded) {
     const { orderId: _orderId, ...payload } = e;
     this.emit.toShow(e.showId, 'lot:ended', payload);
+    try {
+      this.onEnded?.(e);
+    } catch (err) {
+      console.error('[auction] onEnded failed', e.lotId, err);
+    }
   }
 
   // ---------------------------------------------------------------- start

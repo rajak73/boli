@@ -49,7 +49,7 @@ Run `npm run dev -w web -- --host` and open `http://<your-laptop-ip>:5173` on th
 ## What's built
 
 **Buyers**
-- Phone OTP login, onboarding (18+ confirmation, interests, delivery address)
+- Phone OTP login, onboarding (18+ confirmation, interests, delivery address). Optional security check (Cloudflare Turnstile) only when one number gets code requests from several networks
 - Home: live now, "Starting at ₹1", upcoming shows, category filter, search
 - **Live room**: video, real-time bidding with a server-synced countdown, custom bids, max bids, late-bid protection, sudden death, chat, Buy Now, "You won!" moment, outbid flash, reactions, an Up next card between lots
 - **Bid without leaving the room**: log in, set a handle and 18+, add an address and top up in a sheet over the video, then the tapped bid goes in. The real cost is shown up front ("+₹79 shipping once", then "Shipping paid ✓").
@@ -64,6 +64,7 @@ Run `npm run dev -w web -- --host` and open `http://<your-laptop-ip>:5173` on th
 - Show scheduling, cover photo, run sheet (auction / sudden death / Buy Now, reorder, photos)
 - **Studio**: camera, start lots with a timer (optional start-price override), undo a start with no bids, auto-advance with a 5 s countdown, sudden-death toggle, Quick lot, pinned message, chat with mute, live stats, end show
 - Fulfilment: one pack list per buyer, address copy, tracking entry, ship-by deadline, disputes
+- **Show recap** after every show: peak viewers, people who watched, sell-through, bids and bidders, new and returning buyers, new followers, top item, and viewers at each lot's close (per-show totals only; nobody's viewing history is stored)
 - Earnings: in escrow, ready for payout, payout history, printable monthly statements (commission, GST on commission, TDS)
 
 **Admin / Trust & Safety**
@@ -110,8 +111,8 @@ server/  (Node + Express 5 + Socket.IO)                         LiveKit server /
 ## Tests
 
 ```bash
-npm test                      # server: ~380 tests (PGlite; CI also runs them on Postgres 16)
-(cd web && npx vitest run)    # web: ~530 tests, incl. full-stack tests against the real server in-process
+npm test                      # server: ~395 tests (PGlite; CI also runs them on Postgres 16)
+(cd web && npx vitest run)    # web: ~540 tests, incl. full-stack tests against the real server in-process
 npm run typecheck
 ```
 

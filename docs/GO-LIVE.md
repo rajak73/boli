@@ -79,6 +79,7 @@ Do these in parallel. The right column is what you'll copy into `deploy/producti
 | **Razorpay** | Sign up and start with **test keys**. Add a webhook to `https://<your domain>/api/webhooks/razorpay` with the events listed in `production.env`, and copy its secret. Submit KYC during the dry run (step 6), while the site runs on test keys. Reviewers check the policy pages. | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` |
 | **LiveKit Cloud** (video) | Create a project; copy its URL and an API key/secret. Without it, shows run with bidding and chat but no video. | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` |
 | **Photo storage** (recommended) | An S3 bucket in `ap-south-1` (or Cloudflare R2) and an access key that can only use that bucket. Skip it for a pilot: photos then stay on the server's disk volume. | `S3_*` |
+| **Login security check** (optional, recommended) | A free Cloudflare account → Turnstile → Add widget: your domain, mode "Managed". It's only shown when one phone number gets code requests from several networks in an hour, so nobody can use up a phone's login codes and lock its owner out. Without it the settings check shows a ⚠. | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` |
 | **Uptime monitor** (optional) | e.g. UptimeRobot or Better Stack, checking `https://<your domain>/api/ready` every minute. | — |
 
 ## 3. Fill in one file

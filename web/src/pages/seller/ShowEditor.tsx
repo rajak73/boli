@@ -4,6 +4,7 @@ import { LotForm } from '../../components/LotForm';
 import { canRelist, LotEditSheet, RelistSheet } from '../../components/seller/LotSheets';
 import { cleanRupeeInput, paiseToInput, rupeesToPaise } from '../../components/seller/money';
 import { lotMeta } from '../../components/seller/RunSheet';
+import { ShowRecap, recapOf } from '../../components/seller/ShowRecap';
 import { ShowSummary, summaryOf } from '../../components/seller/ShowSummary';
 import type { Lot, SellerShow } from '../../components/seller/types';
 import { useConfirm } from '../../components/seller/useConfirm';
@@ -47,6 +48,11 @@ function showPatch(show: SellerShow, e: ShowEdit): { body: Record<string, unknow
   if (fee === null || fee > MAX_SHIPPING_PAISE) return { body, problem: 'Shipping must be between ₹0 and ₹500.' };
   if (fee !== show.shippingFeePaise) body.shippingFeePaise = fee;
   return { body, problem: null };
+}
+
+/** " · 30 watching" after a sold or passed lot (round 6); nothing for lots closed before round 6. */
+function watching(l: Lot): string {
+  return typeof l.viewersAtClose === 'number' ? ` · ${l.viewersAtClose} watching` : '';
 }
 
 export function ShowEditor() {
@@ -102,6 +108,7 @@ export function ShowEditor() {
   const editable = show.status === 'scheduled';
   const lotsEditable = show.status === 'scheduled' || show.status === 'live';
   const summary = summaryOf(show);
+  const recap = show.status === 'ended' ? recapOf(show) : null;
   const { body: changes, problem } = showPatch(show, edit);
   const dirty = Object.keys(changes).length > 0;
 
@@ -201,6 +208,7 @@ export function ShowEditor() {
           <Link to={`/show/${show.id}`} className="block text-center text-sm text-brand">View as buyer ›</Link>
         </Card>
 
+        {recap && <ShowRecap recap={recap} />}
         {summary && show.status !== 'scheduled' && <ShowSummary summary={summary} />}
 
         <div>
@@ -215,8 +223,8 @@ export function ShowEditor() {
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-semibold">{i + 1}. {l.title}</div>
                     <div className="truncate text-xs text-muted">{lotMeta(l)}</div>
-                    {l.status === 'sold' && <div className="truncate text-xs font-bold text-gold">Sold {rupees(l.finalPricePaise)}{l.winnerHandle ? ` to @${l.winnerHandle}` : ''}</div>}
-                    {l.status === 'unsold' && <div className="text-xs text-muted">Passed (no bids)</div>}
+                    {l.status === 'sold' && <div className="truncate text-xs font-bold text-gold">Sold {rupees(l.finalPricePaise)}{l.winnerHandle ? ` to @${l.winnerHandle}` : ''}{watching(l)}</div>}
+                    {l.status === 'unsold' && <div className="text-xs text-muted">Passed (no bids){watching(l)}</div>}
                     {l.status === 'withdrawn' && <div className="text-xs text-muted">Withdrawn after {l.quantitySold} sold</div>}
                     {l.relistedFrom && l.status === 'pending' && <div className="text-xs text-muted">Relisted</div>}
                   </div>

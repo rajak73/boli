@@ -11,6 +11,7 @@ import { cleanRupeeInput, MAX_PRICE_PAISE, rupeesToPaise } from '../../component
 import { MutedSheet } from '../../components/seller/MutedSheet';
 import { QuickLotSheet, type QuickIntent, type QuickMode } from '../../components/seller/QuickLotSheet';
 import { isBuyNowListed, isDone, isUpNext, lotMeta, RunSheet } from '../../components/seller/RunSheet';
+import { ShowRecap, recapOf } from '../../components/seller/ShowRecap';
 import { ShowSummary, summaryOf } from '../../components/seller/ShowSummary';
 import { snapVideoFrame } from '../../components/seller/snap';
 import { ChatOverlay, ChatPanel, type StudioChatMsg } from '../../components/seller/StudioChat';
@@ -473,6 +474,11 @@ export function Studio() {
               <p className="mt-1 text-sm text-muted">
                 {show.stoppedByAdmin ? 'This show was stopped by Boli Trust & Safety.' : `${show.buyers} buyer${show.buyers === 1 ? '' : 's'}. Pack and ship within ${shipWithin} hours.`}
               </p>
+              {recapOf(show) ? (
+                <ShowRecap recap={recapOf(show)!} className="mt-4 text-left" />
+              ) : (
+                <Link to={`/seller/shows/${show.id}`} className="mt-3 block text-sm text-brand">See your show recap ›</Link>
+              )}
               {summaryOf(show) && <ShowSummary summary={summaryOf(show)!} className="mt-4 text-left" />}
               <div className="mt-4 grid gap-2">
                 <Button className="w-full" onClick={() => nav(`/seller/orders?showId=${show.id}`)}>Go to orders</Button>

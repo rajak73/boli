@@ -15,6 +15,7 @@ import { SHOW_STARTING_PUSH_MINUTES } from '../services/jobs.ts';
 import { BANK_CHANGE, BANK_CHANGE_HOLD_HOURS, PAYOUT_HOLD_COLS } from '../services/moderation.ts';
 import { createNotification, createNotifications, pushNotifications, type PendingNotification } from '../services/notifications.ts';
 import { addStrike, rawSql, refundOrder, transitionOrder } from '../services/orders.ts';
+import { showRecap } from '../services/recap.ts';
 import { cancelScheduledShow, endShow, getOwnedShow, goLive, hostNote, liveBlockedUntilSql } from '../services/shows.ts';
 import { addressSchema } from './me.ts';
 import {
@@ -603,6 +604,8 @@ export function sellerRoutes(ctx: Ctx) {
       gmv: summary.gmv,
       buyers: summary.orders,
       summary,
+      // Round 6: audience, sell-through, bidding and buyers, once the show has ended.
+      recap: show.status === 'ended' ? await showRecap(ctx.db, show, lots) : null,
       viewers: ctx.viewerCount(show.id),
       activeLot: ctx.engine.activeLot(show.id),
     });

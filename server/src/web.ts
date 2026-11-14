@@ -14,6 +14,7 @@ import { POLICIES_UPDATED_AT, type AppConfig } from './config.ts';
 import type { Ctx } from './context.ts';
 import type { Queryable } from './db/index.ts';
 import { CATEGORIES, escapeHtml, isUuid } from './lib/util.ts';
+import { TURNSTILE_ORIGIN } from './services/captcha.ts';
 import type { Storage } from './services/storage.ts';
 
 const HOST_RE = /^[a-z0-9.-]+(?::\d{1,5})?$|^\[[0-9a-f:.]+\](?::\d{1,5})?$/i;
@@ -43,6 +44,8 @@ function livekitSources(url?: string): string[] {
 export function securityHeaders(config: AppConfig, storage: Storage): RequestHandler {
   const images = ["'self'", 'data:', 'blob:', 'https://*.razorpay.com', storage.imageOrigin()].filter(Boolean).join(' ');
   const connect = ["'self'", 'https://api.razorpay.com', 'https://lumberjack.razorpay.com', ...livekitSources(config.livekit.url)].join(' ');
+  // Round 6: the login challenge's script and frame, only when it is on.
+  const challenge = config.captcha ? ` ${TURNSTILE_ORIGIN}` : '';
   return (req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -58,13 +61,13 @@ export function securityHeaders(config: AppConfig, storage: Storage): RequestHan
         'Content-Security-Policy',
         [
           "default-src 'self'",
-          "script-src 'self' https://checkout.razorpay.com",
+          `script-src 'self' https://checkout.razorpay.com${challenge}`,
           "style-src 'self' 'unsafe-inline'",
           `img-src ${images}`,
           "media-src 'self' blob:",
           "font-src 'self' data:",
           `connect-src ${connect}${ws}`,
-          'frame-src https://api.razorpay.com https://checkout.razorpay.com',
+          `frame-src https://api.razorpay.com https://checkout.razorpay.com${challenge}`,
           "worker-src 'self' blob:",
           "manifest-src 'self'",
           "object-src 'none'",

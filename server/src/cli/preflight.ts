@@ -24,6 +24,7 @@ import { createDb, explainDbError, listMigrations, type Db, type DbTls } from '.
 import { pgConnection } from '../db/tls.ts';
 import { phoneSchema } from '../routes/auth.ts';
 import { RAZORPAY_WEBHOOK_EVENTS, razorpayKeyMode, testMoneyProblem } from '../services/payments.ts';
+import { checkCaptchaSecret } from '../services/captcha.ts';
 import { createSmsSender, describeSms, DLT_SMS_TEMPLATE, OTP_SMS_TEMPLATE, SmsError, transportFromFetch, type FetchLike } from '../services/sms.ts';
 import { signV4 } from '../services/storage.ts';
 import { exitWhenFlushed, formatPhone, isEntryPoint } from './entry.ts';
@@ -355,6 +356,7 @@ async function smsChecks(add: Add, { config, opts, timeoutMs, fetchImpl }: Check
   }
   const sender = createSmsSender(config.sms, { transport: transportFromFetch(fetchImpl), timeoutMs })!;
   add('ok', `${describeSms(config.sms)} is configured`);
+  await challengeChecks(add, { config, timeoutMs, fetchImpl });
   // login-5: the DLT portal's copy has {#var#} where the code goes; MSG91's copy has ##OTP## there.
   add(
     'info',
@@ -391,6 +393,23 @@ async function smsChecks(add: Add, { config, opts, timeoutMs, fetchImpl }: Check
   } catch (err) {
     add('fail', err instanceof SmsError ? err.message : `${sender.label}: the test code was not sent (${reason(err)})`);
   }
+}
+
+/** Round 6: the optional login challenge (Cloudflare Turnstile). */
+async function challengeChecks(add: Add, { config, timeoutMs, fetchImpl }: Pick<CheckCtx, 'config' | 'timeoutMs' | 'fetchImpl'>) {
+  if (!config.captcha) {
+    add(
+      'warn',
+      "No login challenge: someone on many networks could use up a phone's hourly login codes and lock its owner out for an hour. " +
+        'Free fix: TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY from Cloudflare → Turnstile (docs/GO-LIVE.md step 2)',
+    );
+    return;
+  }
+  const r = await checkCaptchaSecret(config.captcha, (url, init) => fetchImpl(url, init), timeoutMs);
+  if (r === 'ok') add('ok', 'Login challenge (Cloudflare Turnstile) is on, and Cloudflare accepts TURNSTILE_SECRET_KEY');
+  else if (r === 'bad-secret') add('fail', 'Cloudflare refused TURNSTILE_SECRET_KEY: copy the secret key again from Cloudflare → Turnstile → your widget');
+  else if (r === 'test-key') add('fail', "TURNSTILE_SECRET_KEY accepts any answer (a Cloudflare test key?): use your widget's real secret key");
+  else add('warn', `Couldn't reach Cloudflare to check TURNSTILE_SECRET_KEY (${r.unreachable}). Logins still work while it's unreachable`);
 }
 
 // ---------------------------------------------------------------- Razorpay

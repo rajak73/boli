@@ -23,6 +23,8 @@ export interface Lot {
   winnerHandle?: string | null;
   bidCount?: number;
   relistedFrom?: string | null;
+  /** Round 6: people watching when it sold or passed (null before round 6 and for lots that never closed). */
+  viewersAtClose?: number | null;
 }
 
 export interface SellerShow {
