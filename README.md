@@ -110,8 +110,8 @@ server/  (Node + Express 5 + Socket.IO)                         LiveKit server /
 ## Tests
 
 ```bash
-npm test                      # server: ~300 tests (PGlite; CI also runs them on Postgres 16)
-(cd web && npx vitest run)    # web: ~500 tests, incl. full-stack tests against the real server in-process
+npm test                      # server: ~380 tests (PGlite; CI also runs them on Postgres 16)
+(cd web && npx vitest run)    # web: ~530 tests, incl. full-stack tests against the real server in-process
 npm run typecheck
 ```
 

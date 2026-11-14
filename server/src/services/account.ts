@@ -434,9 +434,11 @@ export class AccountBusyError extends HttpError {
  */
 export async function deleteAccount(ctx: Ctx, userId: string): Promise<{ deleted: true }> {
   const out = await ctx.db.tx(async (q) => {
-    // The admins first, in id order, as the admin CLI's revoke locks them: two last admins deleting themselves at once
-    // can't both pass the LAST_ADMIN check, and the same lock order can't deadlock (firstlaunch-9).
-    await q.query('SELECT id FROM users WHERE is_admin AND deleted_at IS NULL ORDER BY id FOR UPDATE');
+    // The admins first, in id order: two last admins deleting themselves at once (or a deletion racing the admin CLI's
+    // revoke, which locks them FOR UPDATE) can't both pass the LAST_ADMIN check (firstlaunch-9). FOR NO KEY UPDATE, not
+    // FOR UPDATE: it still serialises those, but doesn't block the KEY SHARE locks that foreign-key checks take, e.g. a
+    // report or a risk alert inserting a notification for an admin (fix review rest-4: no lock-order deadlocks).
+    await q.query('SELECT id FROM users WHERE is_admin AND deleted_at IS NULL ORDER BY id FOR NO KEY UPDATE');
     const { rows: users } = await q.query<{ id: string; phone: string; handle: string; deleted_at: string | null; banned: boolean }>(
       'SELECT id, phone, handle, deleted_at, banned FROM users WHERE id = $1 FOR UPDATE',
       [userId],

@@ -49,7 +49,11 @@ type KeyedRule = LimitRule & { key: 'phone' | 'ip' | 'phone+ip'; message?: strin
 const REQUEST_COOLDOWN: KeyedRule = {
   name: 'otp-req-cooldown', key: 'phone+ip', max: 1, windowMs: 30_000, message: 'Please wait 30 seconds before asking for another code.',
 };
-/** The hourly quotas of a phone. A text the provider refused gives its hit back (login-3); the cooldown stays. */
+/**
+ * The hourly quotas of a phone. A text the provider refused gives its hit back (login-3), but only when it was a resend
+ * of the code already stored: a request that stored a NEW code keeps its hits, refused or not, because that code can be
+ * guessed whether or not the text went out (fix review login-1). The cooldown always stays.
+ */
 const REQUEST_QUOTAS: KeyedRule[] = [
   { name: 'otp-req-phone-ip', key: 'phone+ip', max: OTP_REQUESTS_PER_PHONE_IP_HOUR, windowMs: 3_600_000, message: 'Too many codes for this number. Try again in an hour.' },
   { name: 'otp-req-phone', key: 'phone', max: OTP_REQUESTS_PER_PHONE_HOUR, windowMs: 3_600_000, message: 'Too many codes were sent to this number. Try again in an hour.' },
@@ -189,10 +193,13 @@ export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter; sms?: SmsSend
         const safe = err instanceof SmsError ? err : new Error(`SMS send failed (${(err as Error | null)?.name ?? 'unknown error'})`);
         logError('auth', safe, { during: 'otp sms', provider: sms.provider, status: err instanceof SmsError ? err.status : undefined, phone: maskPhone(phone) });
         // A definitive refusal (the provider answered: an HTTP error, or MSG91's HTTP 200 with type "error") sent nothing,
-        // so it gives the phone's hourly quotas back, or users who retry while the provider is down are locked out for an
-        // hour after it recovers (login-3). The 30 s cooldown stays (so retryAfterSeconds below holds). A timeout or a
-        // network error (status 0) keeps counting: that text may still arrive.
-        if (err instanceof SmsError && err.status > 0) {
+        // so a RESEND gives the phone's hourly quotas back, or users who retry while the provider is down are locked out
+        // for an hour after it recovers (login-3). A request that stored a new code keeps them: the code is live and
+        // guessable even though no text went out, so refunding it would let an attacker mint unlimited codes (and so
+        // unlimited guesses) at one phone during an outage (fix review login-1). The 30 s cooldown stays (so
+        // retryAfterSeconds below holds). A timeout or a network error (status 0) keeps counting: that text may arrive.
+        const minted = rows[0].code === fresh;
+        if (err instanceof SmsError && err.status > 0 && !minted) {
           for (const h of hits) if (REQUEST_QUOTAS.includes(h.rule)) deps.limiter.unrecord(h.rule, h.key, h.hit);
         }
         throw new HttpError(

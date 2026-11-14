@@ -332,11 +332,13 @@ function encryptionChecks(add: Add, tls: DbTls, serverSsl: boolean | null) {
         ? `Encrypted and verified (${how}): the database's certificate chains to ${roots} and names ${tls.host}`
         : `Encrypted and verified (${how}): the database's certificate chains to ${roots}; its host name isn't checked`,
     );
-    if (tls.roots?.kind === 'default') {
+    if (tls.roots?.kind === 'default' || tls.roots?.kind === 'system') {
+      // pg_dump runs in the postgres image, which has no CA store and only gets deploy/db-ca.pem mounted (fix review dbtls-2).
       add(
         'warn',
-        `pg_dump in deploy/backup.sh can't use this DATABASE_URL: with sslmode=${mode} and no sslrootcert it looks for ~/.postgresql/root.crt, so ` +
-          "the nightly backup fails. Add &sslrootcert=/app/deploy/db-ca.pem (your provider's CA file) or &sslrootcert=system (a certificate from a public CA)",
+        `pg_dump in deploy/backup.sh can't verify this database: ${tls.roots.kind === 'system' ? 'sslrootcert=system' : 'without sslrootcert'} it ` +
+          "needs a CA store its container doesn't have, so the nightly backup fails. Save your provider's root CA certificate as " +
+          'deploy/db-ca.pem and use &sslrootcert=/app/deploy/db-ca.pem (backup.sh mounts that file)',
       );
     }
   }

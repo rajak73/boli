@@ -7,17 +7,19 @@
 // an explicit `ssl` option. They must leave the URL: pg lets whatever the URL says replace the option.
 //
 //   no sslmode, or disable     no TLS (local and CI databases)
-//   allow / prefer / require   TLS without certificate verification
-//   verify-ca                  TLS; the certificate chain is verified, not the host name
+//   require                    TLS without certificate verification; with sslrootcert, the chain is verified (libpq:
+//                              "require with a root certificate file behaves like verify-ca")
+//   verify-ca                  TLS; the chain is verified against sslrootcert, not the host name
 //   verify-full                TLS; the chain and the host name are verified
 //   sslrootcert=<file>         the trusted CA certificates: a PEM file, read at startup (it may hold many, like AWS's
-//                              global-bundle.pem). As in libpq, with a root certificate file every TLS mode verifies the
-//                              chain (allow / prefer / require then work like verify-ca), and a URL with sslrootcert but
-//                              no sslmode gets libpq's default, prefer.
+//                              global-bundle.pem)
 //   sslrootcert=system         Node's default roots. libpq allows it only with verify-full, and defaults to verify-full
 //                              with it, so the same applies here (a URL pg_dump refuses would break the nightly backup).
-//   verify-ca / verify-full    without sslrootcert: Node's default roots
+//   verify-full                without sslrootcert: Node's default roots (pg_dump then has none: preflight warns)
 //   sslcert / sslkey / sslpassword   a client certificate, read at startup
+// Refused, because the server and pg_dump would treat them differently (fix review dbtls-4, dbtls-6): allow and prefer
+// (libpq may fall back to plain text, or try it first), verify-ca without sslrootcert (libpq refuses it; against public
+// roots without a host check it proves nothing), and certificate files without an sslmode (libpq's default, prefer).
 // A Unix-socket host never uses TLS (libpq doesn't either). PGSSLMODE and the other PG* TLS variables are not read: the
 // URL alone decides, as it does for pg_dump in backup.sh.
 import { X509Certificate } from 'node:crypto';
@@ -204,7 +206,19 @@ export function pgConnection(url: string, opts: { readFile?: (path: string) => s
     );
   }
   const sslmode = (rawMode as SslMode | undefined) ?? null;
+  if (sslmode === 'allow' || sslmode === 'prefer') {
+    throw new DatabaseUrlError(
+      `DATABASE_URL: use sslmode=require (encrypted) or sslmode=verify-full with sslrootcert (encrypted and verified), not ` +
+        `sslmode=${sslmode}: with ${sslmode}, pg_dump in deploy/backup.sh may connect without TLS (${GUIDE})`,
+    );
+  }
   const rootcert = param('sslrootcert');
+  if (sslmode === 'verify-ca' && !rootcert) {
+    throw new DatabaseUrlError(
+      `DATABASE_URL: sslmode=verify-ca needs sslrootcert=<your provider's CA file> (pg_dump refuses it without one; ${GUIDE}). ` +
+        'For a certificate from a public CA, use sslmode=verify-full',
+    );
+  }
   if (rootcert === 'system' && sslmode !== null && sslmode !== 'verify-full') {
     throw new DatabaseUrlError(
       `DATABASE_URL: sslrootcert=system needs sslmode=verify-full (anyone can get a publicly trusted certificate for a name they own, ` +
@@ -223,9 +237,15 @@ export function pgConnection(url: string, opts: { readFile?: (path: string) => s
   const socket = host.startsWith('/');
   const local = socket || isLoopbackHost(host);
 
-  // Without sslmode libpq uses prefer, which only matters here when the URL names a certificate file (pg would
-  // switch TLS on for those too); otherwise no sslmode means no TLS.
-  const mode: SslMode = sslmode ?? (rootcert === 'system' ? 'verify-full' : rootcert || sslcert || sslkey ? 'prefer' : 'disable');
+  // Without sslmode libpq uses prefer, which only matters when the URL names a certificate file: refused like an
+  // explicit prefer. sslrootcert=system alone means verify-full (libpq's default with it); otherwise no TLS.
+  if (!sslmode && rootcert !== 'system' && (rootcert || sslcert || sslkey)) {
+    throw new DatabaseUrlError(
+      `DATABASE_URL: add sslmode=verify-full (or sslmode=require) next to its certificate file: without sslmode, pg_dump in ` +
+        `deploy/backup.sh would not check the certificate (${GUIDE})`,
+    );
+  }
+  const mode: SslMode = sslmode ?? (rootcert === 'system' ? 'verify-full' : 'disable');
   const connectionString = withoutParams(url, TLS_PARAMS);
   // Belt and braces: nothing pg would read as a TLS setting may be left in the URL it gets.
   if ([...parseUrl(connectionString).url.searchParams.keys()].some((k) => TLS_PARAMS.has(k))) {

@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app.ts';
 import { runPreflight, preflightExitCode, type Check } from '../src/cli/preflight.ts';
 import { ConfigError, inspectConfig, loadConfig, SERVER_ROOT } from '../src/config.ts';
-import { createDb, createTestDb, DatabaseUrlError, explainDbError, migrate } from '../src/db/index.ts';
+import { createDb, createTestDb, DatabaseUrlError, explainDbError, migrate, SESSION_LIMITS_SQL } from '../src/db/index.ts';
 import { pgConnection } from '../src/db/tls.ts';
 import { uid } from '../src/lib/util.ts';
 import { runJobsOnce } from '../src/services/jobs.ts';
@@ -151,6 +151,31 @@ describe('login-3: a text the provider refused gives the hourly quota back', () 
       }
       t.gw.reset();
       expect((await t.request(phone, IP)).status).toBe(200);
+    }
+  });
+
+  it('fix review login-1: during an outage, requests that store a NEW code keep their hits (no extra codes, so no extra guesses, at one phone)', async () => {
+    const phone = '9822200014';
+    t.gw.answer(() => ({ status: 503, body: 'Service Unavailable' }));
+    try {
+      let minted = 0;
+      let stopped: Awaited<ReturnType<typeof t.request>> | null = null;
+      for (let i = 0; i < 20 && !stopped; i++) {
+        const r = await t.request(phone, `198.51.100.${i % 4}`); // four networks take turns
+        if (r.status !== 502) {
+          stopped = r;
+          break;
+        }
+        minted++;
+        // The code is used up (as 5 wrong guesses would leave it), so the next request stores a new one.
+        await t.a.db.query('UPDATE otp_codes SET attempts = 5 WHERE phone = $1', [phone]);
+        t.advance(31_000);
+      }
+      // Before this fix every refused request gave its hits back: 20 new codes (and 100 guesses) here, unlimited with more networks.
+      expect(minted).toBe(15);
+      expect(stopped).toMatchObject({ status: 429, body: { error: 'Too many codes were sent to this number. Try again in an hour.' } });
+    } finally {
+      t.gw.reset();
     }
   });
 
@@ -339,7 +364,7 @@ describe('deploy-1 / runtime-1 / login-1 / firstlaunch-2: DATABASE_URL sslmode f
     const none = pgConnection(at(''));
     expect(none).toMatchObject({ connectionString: at(''), ssl: false, tls: { sslmode: null, encrypted: false, verify: 'none', local: false } });
     expect(pgConnection(at('?sslmode=disable'))).toMatchObject({ connectionString: at(''), ssl: false, tls: { sslmode: 'disable', encrypted: false } });
-    for (const mode of ['allow', 'prefer', 'require']) {
+    for (const mode of ['require']) {
       const c = pgConnection(at(`?application_name=x&sslmode=${mode}&connect_timeout=10`));
       // Other parameters and the URL-encoded password stay exactly as written.
       expect(c.connectionString).toBe(at('?application_name=x&connect_timeout=10'));
@@ -350,7 +375,7 @@ describe('deploy-1 / runtime-1 / login-1 / firstlaunch-2: DATABASE_URL sslmode f
     expect(full.connectionString).toBe(at(''));
     expect(full.ssl).toEqual({ ca: [CA_PEM.trim()] });
     expect(full.tls).toMatchObject({ verify: 'full', roots: { kind: 'file', path: CA, certificates: 1 }, host: 'db.boli.test' });
-    for (const query of [`?sslmode=verify-ca&sslrootcert=${CA}`, `?sslmode=require&sslrootcert=${CA}`, `?sslrootcert=${CA}`]) {
+    for (const query of [`?sslmode=verify-ca&sslrootcert=${CA}`, `?sslmode=require&sslrootcert=${CA}`]) {
       const chain = pgConnection(at(query));
       expect(chain.ssl).toMatchObject({ ca: [CA_PEM.trim()] });
       expect((chain.ssl as tls.ConnectionOptions).rejectUnauthorized).toBeUndefined();
@@ -359,7 +384,6 @@ describe('deploy-1 / runtime-1 / login-1 / firstlaunch-2: DATABASE_URL sslmode f
     }
     expect(pgConnection(at('?sslmode=verify-full')).ssl).toEqual({});
     expect(pgConnection(at('?sslmode=verify-full')).tls.roots).toEqual({ kind: 'default' });
-    expect(pgConnection(at('?sslmode=verify-ca')).tls).toMatchObject({ verify: 'chain', roots: { kind: 'default' } });
     for (const query of ['?sslrootcert=system&sslmode=verify-full', '?sslrootcert=system']) {
       expect(pgConnection(at(query))).toMatchObject({ ssl: {}, tls: { verify: 'full', roots: { kind: 'system' } } });
     }
@@ -408,6 +432,10 @@ describe('deploy-1 / runtime-1 / login-1 / firstlaunch-2: DATABASE_URL sslmode f
     writeFileSync(notPem, '<html>Download</html>');
     expect(refusal(`?sslmode=verify-full&sslrootcert=${notPem}`)).toMatch(/has no certificate in it \(a PEM file has -----BEGIN CERTIFICATE----- lines\)/);
     expect(refusal('?sslnegotiation=fast')).toMatch(/sslnegotiation must be postgres or direct/);
+    // Fix review dbtls-4 / dbtls-6: modes the server and pg_dump would treat differently.
+    for (const mode of ['allow', 'prefer']) expect(refusal(`?sslmode=${mode}`)).toMatch(new RegExp(`not sslmode=${mode}: with ${mode}, pg_dump in deploy/backup\\.sh may connect without TLS`));
+    expect(refusal('?sslmode=verify-ca')).toMatch(/^DATABASE_URL: sslmode=verify-ca needs sslrootcert=/);
+    expect(refusal(`?sslrootcert=${CA}`)).toMatch(/^DATABASE_URL: add sslmode=verify-full \(or sslmode=require\) next to its certificate file/);
   });
 
   it("an explicit ssl option can't be overridden by the URL any more (pg merges the parsed URL over its options)", () => {
@@ -432,7 +460,7 @@ describe('deploy-1 / runtime-1 / login-1 / firstlaunch-2: DATABASE_URL sslmode f
     expect((await connectWith(at('?sslmode=require'), { tls: true })).message).toBe('fake server: TLS handshake ok');
     expect((await connectWith(at(`?sslmode=verify-full&sslrootcert=${CA}`), { tls: true })).message).toBe('fake server: TLS handshake ok');
     expect((await connectWith(at(`?sslmode=verify-ca&sslrootcert=${CA}`, 'other.boli.test'), { tls: true })).message).toBe('fake server: TLS handshake ok');
-    expect((await connectWith(at(`?sslrootcert=${CA}`, 'other.boli.test'), { tls: true })).message).toBe('fake server: TLS handshake ok');
+    expect((await connectWith(at(`?sslmode=require&sslrootcert=${CA}`, 'other.boli.test'), { tls: true })).message).toBe('fake server: TLS handshake ok');
     // No sslmode: no TLS at all (unchanged default).
     expect((await connectWith(at(''), { tls: true })).message).toBe('fake server: plain login');
   });
@@ -463,8 +491,8 @@ describe('deploy-1 / runtime-1 / login-1 / firstlaunch-2: DATABASE_URL sslmode f
     );
     const noTls = await connectWith(at('?sslmode=require'), { tls: false });
     expect(explainDbError(noTls).message).toBe(
-      "The server does not support SSL connections. This database doesn't offer TLS at all. Remove sslmode from DATABASE_URL only if the database " +
-        'runs on this machine or on a private network; over the internet, use a database with TLS (every managed provider has it)',
+      "The server does not support SSL connections. This database doesn't offer TLS at all. Remove sslmode from DATABASE_URL only if its host is " +
+        'localhost (the database runs on this machine); any other host, a private address included, needs TLS (every managed provider has it)',
     );
     expect(explainDbError(new Error('no pg_hba.conf entry for host "203.0.113.9", user "boli", database "boli", SSL encryption')).message).toMatch(
       /allow the server's IP address in your provider's firewall/,
@@ -674,5 +702,24 @@ describe('firstlaunch-6 / firstlaunch-9 / login-5: admin overview, the last admi
     expect(section(checks, 'SMS login codes')).toContain(
       `info The OTP template registered on the DLT portal must read: ${DLT_SMS_TEMPLATE} (MSG91's own copy of the template writes ##OTP## where the code goes)`,
     );
+  });
+});
+
+// ------------------------------------------------------------------ fix review dbtls-3: limits survive a session pooler
+describe('fix review dbtls-3: the session limits are SET on every connection (a session pooler drops startup parameters)', () => {
+  it('the SET statement carries the same limits as the startup parameters', () => {
+    expect(SESSION_LIMITS_SQL).toBe('SET statement_timeout = 10000; SET lock_timeout = 5000; SET idle_in_transaction_session_timeout = 15000');
+  });
+
+  it.skipIf(!process.env.TEST_DATABASE_URL)('a Postgres connection runs with them (Postgres)', async () => {
+    const db = await createDb({ databaseUrl: process.env.TEST_DATABASE_URL, pgliteDir: 'memory://', poolMax: 1 });
+    try {
+      const { rows } = await db.query(
+        `SELECT current_setting('statement_timeout') AS s, current_setting('lock_timeout') AS l, current_setting('idle_in_transaction_session_timeout') AS i`,
+      );
+      expect(rows[0]).toEqual({ s: '10s', l: '5s', i: '15s' });
+    } finally {
+      await db.close();
+    }
   });
 });

@@ -6,7 +6,7 @@ Result: 33 findings, 33 confirmed, 0 refuted (several are the same issue found f
 
 Owners: F1 = the server fix agent; integrator = deploy kit, docs and web.
 
-**Status: all 33 fixed (2026-11-14).** Server details and tests: docs/prelaunch-fixes-server.md. Integrator fixes:
+**Status: all 33 fixed (2026-11-14), and a second adversarial review of those fixes found 11 more, all fixed too (docs/prelaunch-fixes-server.md, "Fix review").** Server details and tests: docs/prelaunch-fixes-server.md. Integrator fixes:
 - round5-1 / round5-2: legal name capped at 300 characters before trimming; the trim is a linear loop on the server
   (`trimLegalName`) and the web (`cleanLegalName`, no lookbehind). Tests: r5-server B2, r5-web "pre-launch audit".
 - runtime-3 / deploy-8: Caddy has no active health check (one upstream), `lb_try_duration 5s` rides out restarts;

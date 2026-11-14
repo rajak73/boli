@@ -26,3 +26,22 @@ Preflight lines worth quoting (docs/GO-LIVE.md uses them):
 - ⚠ `Encrypted, but the database's certificate isn't checked (sslmode=require), so a machine in between could pose as the database. …`
 - ✓ `Encrypted and verified (sslmode=verify-full): the database's certificate chains to the CA file … and names <host>`
 - ✗ `This database holds N top-ups paid with Razorpay TEST keys (the dry run). Going live on it would turn test money into real wallet balances: point DATABASE_URL at a fresh, empty database (docs/GO-LIVE.md step 6).`
+
+## Fix review (2026-11-14)
+
+A second adversarial pass over commit 1a83401 (3 reviewers, each finding checked by a skeptic): 12 findings, 11
+confirmed, 1 refuted. All 11 fixed:
+
+| id | severity | fix | test |
+|---|---|---|---|
+| login-1 | medium | During a provider outage, a refused request that stored a NEW code no longer gives its quota hits back (the code is guessable even though no text went out); resends still do, so users retrying in one code's 5 minutes aren't locked out. `routes/auth.ts` | `fix review login-1: …` |
+| dbtls-3 | medium | The session limits (statement / lock / idle-in-transaction timeouts) are also `SET` on every new connection: Supabase's Session pooler drops startup parameters. `db/index.ts` (`SESSION_LIMITS_SQL`) | `fix review dbtls-3: …` (Postgres run in CI) |
+| rest-1 | medium | backup.sh keeps only the newest photo archive (photos are never edited or deleted), cleans `*.tmp` and prunes old dumps before writing, accepts tar's "file changed" exit. | stub simulation |
+| dbtls-1 | low | backup.sh takes the pg_dump image from the database's major version (Supabase runs 17); docs say Postgres 16 or 17. | stub simulation |
+| dbtls-2 | low | Preflight's pg_dump warning also covers `sslrootcert=system` and no longer recommends it (the postgres image has no CA store): use deploy/db-ca.pem. | — |
+| dbtls-4 | low | `sslmode=verify-ca` without `sslrootcert` is refused (libpq refuses it too). | TLS refusals |
+| dbtls-5 | low | The "no TLS" hint matches preflight: drop sslmode only for localhost. | TLS hints |
+| dbtls-6 | low | `sslmode=allow` / `prefer`, and certificate files without an sslmode, are refused: pg_dump could connect without TLS. | TLS refusals |
+| dbtls-7 | low | backup.sh's restore example has no CA mount by default; the optional one uses `--mount`, which fails instead of creating a directory. | — |
+| rest-3 | low | backup.sh dumps only the app's `public` schema, so a restore into a new Supabase database works. | stub simulation |
+| rest-4 | low | `deleteAccount` locks the admin rows `FOR NO KEY UPDATE` (still serialises last-admin checks; no lock-order deadlocks with foreign-key checks). | firstlaunch-9 test |

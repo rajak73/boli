@@ -131,8 +131,8 @@ export function explainDbError(err: unknown, context: { databaseUrl?: string } =
   }
   if (/server does not support SSL connections/i.test(e.message)) {
     return hint(
-      "This database doesn't offer TLS at all. Remove sslmode from DATABASE_URL only if the database runs on this machine or on " +
-        'a private network; over the internet, use a database with TLS (every managed provider has it)',
+      "This database doesn't offer TLS at all. Remove sslmode from DATABASE_URL only if its host is localhost (the database runs " +
+        'on this machine); any other host, a private address included, needs TLS (every managed provider has it)',
     );
   }
   const cert = codes.find((c) => CERT_ERRORS.has(c));
@@ -166,6 +166,9 @@ export async function createDb(opts: CreateDbOptions): Promise<Db> {
   return createPgliteDb(opts.pgliteDir);
 }
 
+/** Per-session limits of every server connection (also sent as startup parameters; see createPgDb). */
+export const SESSION_LIMITS_SQL = 'SET statement_timeout = 10000; SET lock_timeout = 5000; SET idle_in_transaction_session_timeout = 15000';
+
 function createPgDb(databaseUrl: string, opts: CreateDbOptions): Db {
   if (opts.schema && !SCHEMA_RE.test(opts.schema)) throw new Error(`Invalid schema name ${opts.schema}`);
   // sslmode / sslrootcert with libpq's meaning, as an explicit ssl option (db/tls.ts); throws DatabaseUrlError.
@@ -191,6 +194,12 @@ function createPgDb(databaseUrl: string, opts: CreateDbOptions): Db {
   });
   // An idle client whose connection dies emits 'error' on the pool; without a listener that crashes the process.
   pool.on('error', (err) => console.error('[db] idle connection error:', err.message));
+  // The same limits again with SET on every new connection: a session pooler (Supabase's Supavisor, which GO-LIVE
+  // recommends there) drops startup parameters without a word, and these limits are what stop a stuck query or lock
+  // from freezing a lot's bid queue (fix review dbtls-3). pg queues this ahead of the connection's first checkout.
+  pool.on('connect', (client) => {
+    client.query(SESSION_LIMITS_SQL).catch((err: Error) => console.error('[db] could not apply the session limits:', err.message));
+  });
 
   let lockClient: pg.PoolClient | null = null;
 
