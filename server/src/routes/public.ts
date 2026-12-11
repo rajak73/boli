@@ -5,7 +5,7 @@ import { POLICIES_UPDATED_AT, TERMS_VERSION } from '../config.ts';
 import type { Ctx } from '../context.ts';
 import { authMiddleware } from '../lib/auth.ts';
 import { loadMyBundle } from '../lib/bundle.ts';
-import { limitRequests, type RateLimiter } from '../lib/ratelimit.ts';
+import { limitRequests, rateKey, type RateLimiter } from '../lib/ratelimit.ts';
 import { badRequest, camel, CATEGORIES, conflict, forbidden, isUuid, notFound } from '../lib/util.ts';
 import { platformRules } from '../services/policy.ts';
 import { videoToken } from '../services/video.ts';
@@ -40,7 +40,7 @@ export function publicRoutes(ctx: Ctx, deps: { limiter: RateLimiter }) {
       deps.limiter,
       [
         { name: `${name}-user`, max: perUser, windowMs, key: (req) => req.user?.id },
-        { name: `${name}-ip`, max: perIp, windowMs, key: (req) => req.ip ?? 'unknown' },
+        { name: `${name}-ip`, max: perIp, windowMs, key: (req) => rateKey(req.ip) },
       ],
       { enabled },
     );
