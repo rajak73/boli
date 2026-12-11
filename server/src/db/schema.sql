@@ -1,4 +1,4 @@
--- Boli schema, LEGACY single-file form = migrations/001_init.sql + 002_v2.sql + 003_fix_round_1.sql + 004_wave_2.sql + 005_round_3.sql + 006_round_4.sql + 007_round_5.sql + 008_prelaunch.sql (kept in sync).
+-- Boli schema, LEGACY single-file form = migrations/001_init.sql + 002_v2.sql + 003_fix_round_1.sql + 004_wave_2.sql + 005_round_3.sql + 006_round_4.sql + 007_round_5.sql + 008_prelaunch.sql + 009_round_6.sql + 010_otp_at_rest.sql (kept in sync).
 -- The migration runner (db/index.ts) uses migrations/ and ignores this file once numbered migrations exist.
 -- TODO(integrator): delete this file once every environment runs the migration runner.
 -- All money is stored in paise (1 rupee = 100 paise) as integers.
@@ -317,7 +317,7 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS cancel_reason TEXT;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS cancelled_by TEXT;
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'orders_refunded_range') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'orders_refunded_range' AND conrelid = 'orders'::regclass) THEN
     ALTER TABLE orders ADD CONSTRAINT orders_refunded_range CHECK (refunded_paise >= 0 AND refunded_paise <= total_paise);
   END IF;
 END $$;
@@ -453,7 +453,7 @@ END $$;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS bid_limit_paise INT;
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_bid_limit_nonneg') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_bid_limit_nonneg' AND conrelid = 'users'::regclass) THEN
     ALTER TABLE users ADD CONSTRAINT users_bid_limit_nonneg CHECK (bid_limit_paise IS NULL OR bid_limit_paise >= 0);
   END IF;
 END $$;
@@ -647,3 +647,15 @@ ALTER TABLE shows ADD COLUMN IF NOT EXISTS unique_viewers INT NOT NULL DEFAULT 0
 -- lots.viewers_at_close: people watching when the lot closed (sold or passed). NULL for lots that never ran and
 -- for lots closed before this migration.
 ALTER TABLE lots ADD COLUMN IF NOT EXISTS viewers_at_close INT;
+
+-- 010_otp_at_rest: login codes encrypted at rest, and a cap on how long one code can be resent.
+-- Every statement is idempotent, so this file is safe to re-run and safe on databases created from the old
+-- schema.sql. Works on Postgres and PGlite.
+
+-- otp_codes.code now holds the code sealed with DATA_ENCRYPTION_KEY (lib/crypto.ts, "v1.<iv>.<tag>.<ct>"), so a
+-- database read or a leaked backup no longer gives live login codes. Rows written before this release hold the
+-- plain 6 digits; they expire within OTP_TTL_MINUTES and are still accepted until then.
+-- otp_codes.issued_at: when this code was first texted. A resend re-sends the same code (with a fresh expiry)
+-- only while the code is younger than OTP_TTL_MINUTES; after that the next request issues a new code, so one
+-- code can never be kept alive indefinitely by repeated resends.
+ALTER TABLE otp_codes ADD COLUMN IF NOT EXISTS issued_at TIMESTAMPTZ NOT NULL DEFAULT now();

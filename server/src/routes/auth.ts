@@ -4,10 +4,11 @@ import { z } from 'zod';
 import { TERMS_VERSION } from '../config.ts';
 import type { Ctx } from '../context.ts';
 import { authMiddleware, signToken } from '../lib/auth.ts';
+import { decryptField, encryptField, otpContext } from '../lib/crypto.ts';
 import { parseDeviceId, recordDevice } from '../lib/devices.ts';
 import { handleLooksLikePhone } from '../lib/moderation.ts';
 import { logError } from '../lib/observability.ts';
-import { tooMany, type LimitHit, type LimitRule, type RateLimiter } from '../lib/ratelimit.ts';
+import { rateKey, tooMany, type LimitHit, type LimitRule, type RateLimiter } from '../lib/ratelimit.ts';
 import { badRequest, HttpError, uid } from '../lib/util.ts';
 import { MAX_TOKEN_LENGTH, PhoneNetworks, type CaptchaVerifier } from '../services/captcha.ts';
 import { createAdminAlert, pushNotifications } from '../services/notifications.ts';
@@ -140,6 +141,10 @@ export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter; sms?: SmsSend
   const auth = authMiddleware(ctx);
   // Dev mode uses a fixed, public code and sends no SMS, so these limits only apply outside it.
   const limitsOn = () => ctx.config.rateLimit && !ctx.config.devOtp;
+  /** Login codes at rest: AES-256-GCM with DATA_ENCRYPTION_KEY, bound to the phone (a row copied to another phone fails). */
+  const sealOtp = (phone: string, code: string) => encryptField(ctx.config.dataEncryptionKey, code, otpContext(phone));
+  /** Reverses sealOtp. Rows from before migration 010 hold the plain 6 digits and expire within OTP_TTL_MINUTES. */
+  const openOtp = (phone: string, stored: string) => (/^\d{6}$/.test(stored) ? stored : decryptField(ctx.config.dataEncryptionKey, stored, otpContext(phone)));
   /** Round 6: the networks each phone asked for a code from in the last hour (for the login challenge). */
   const networks = new PhoneNetworks();
   /** Round 6: networks each phone logged in from (a correct code), which skip the challenge for TRUSTED_NETWORK_MS. */
@@ -182,7 +187,7 @@ export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter; sms?: SmsSend
   };
 
   const keyOf = (rule: KeyedRule, req: Request, phone: string) => {
-    const ip = req.ip ?? 'unknown';
+    const ip = rateKey(req.ip); // IPv6 by /64: rotating addresses inside one subscriber's prefix is one network
     return rule.key === 'phone' ? phone : rule.key === 'ip' ? ip : `${phone}|${ip}`;
   };
   /** Checks every rule, then records them all. Returns the hits, so a text the provider refused can give its quota back. */
@@ -239,21 +244,27 @@ export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter; sms?: SmsSend
       throw new HttpError(503, 'SMS_NOT_CONFIGURED', 'SMS provider not configured');
     }
     const fresh = ctx.config.devOtp ?? String(randomInt(100000, 1000000));
+    // Codes are stored sealed with DATA_ENCRYPTION_KEY (bound to the phone), never in plain text.
+    const freshSealed = sealOtp(phone, fresh);
     // A resend keeps the current code and its attempt count (resending must not reset the brute-force
-    // budget or invalidate the code the user is typing); a new code is issued only after expiry or lockout.
-    // RETURNING gives the code that is stored now, which is the one to text.
+    // budget or invalidate the code the user is typing), but only while that code is younger than the TTL:
+    // after that a new code is issued (attempts kept), so repeated resends cannot keep one code alive forever.
+    // A new code with a fresh budget is issued after expiry or lockout. RETURNING gives the stored code to text.
+    const live = `otp_codes.expires_at > now() AND otp_codes.attempts < ${MAX_ATTEMPTS}`;
+    const young = `otp_codes.issued_at > now() - interval '${OTP_TTL_MINUTES} minutes'`;
     const { rows } = await ctx.db.query<{ code: string }>(
-      `INSERT INTO otp_codes (phone, code, expires_at, attempts) VALUES ($1, $2, now() + interval '${OTP_TTL_MINUTES} minutes', 0)
+      `INSERT INTO otp_codes (phone, code, expires_at, attempts, issued_at) VALUES ($1, $2, now() + interval '${OTP_TTL_MINUTES} minutes', 0, now())
        ON CONFLICT (phone) DO UPDATE SET
-         code = CASE WHEN otp_codes.expires_at > now() AND otp_codes.attempts < ${MAX_ATTEMPTS} THEN otp_codes.code ELSE EXCLUDED.code END,
-         attempts = CASE WHEN otp_codes.expires_at > now() AND otp_codes.attempts < ${MAX_ATTEMPTS} THEN otp_codes.attempts ELSE 0 END,
+         code = CASE WHEN ${live} AND ${young} THEN otp_codes.code ELSE EXCLUDED.code END,
+         attempts = CASE WHEN ${live} THEN otp_codes.attempts ELSE 0 END,
+         issued_at = CASE WHEN ${live} AND ${young} THEN otp_codes.issued_at ELSE now() END,
          expires_at = EXCLUDED.expires_at
        RETURNING code`,
-      [phone, fresh],
+      [phone, freshSealed],
     );
     if (sms) {
       try {
-        await sms.sendOtp(phone, rows[0].code);
+        await sms.sendOtp(phone, openOtp(phone, rows[0].code));
       } catch (err) {
         // The code never reaches a log or the answer (SmsError messages are scrubbed of it; anything else is
         // reduced to its name). The stored code stays: after a timeout the text may still arrive, and the
@@ -266,7 +277,7 @@ export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter; sms?: SmsSend
         // guessable even though no text went out, so refunding it would let an attacker mint unlimited codes (and so
         // unlimited guesses) at one phone during an outage (fix review login-1). The 30 s cooldown stays (so
         // retryAfterSeconds below holds). A timeout or a network error (status 0) keeps counting: that text may arrive.
-        const minted = rows[0].code === fresh;
+        const minted = rows[0].code === freshSealed;
         if (err instanceof SmsError && err.status > 0 && !minted) {
           for (const h of hits) if (REQUEST_QUOTAS.includes(h.rule)) deps.limiter.unrecord(h.rule, h.key, h.hit);
         }
@@ -302,12 +313,22 @@ export function authRoutes(ctx: Ctx, deps: { limiter: RateLimiter; sms?: SmsSend
       [phone],
     );
     const otp = rows[0];
-    if (!otp) {
+    let stored: string | null = null;
+    if (otp) {
+      try {
+        stored = openOtp(phone, otp.code);
+      } catch {
+        // Sealed with another DATA_ENCRYPTION_KEY (key changed): the code can't be checked, so it is gone.
+        await ctx.db.query('DELETE FROM otp_codes WHERE phone = $1 AND code = $2', [phone, otp.code]);
+        throw badRequest('OTP_EXPIRED', 'OTP expired, request a new one');
+      }
+    }
+    if (!otp || stored === null) {
       const { rows: s } = await ctx.db.query<{ live: boolean }>('SELECT expires_at > now() AS live FROM otp_codes WHERE phone = $1', [phone]);
       if (s[0]?.live) throw badRequest('OTP_LOCKED', 'Too many attempts, request a new OTP');
       throw badRequest('OTP_EXPIRED', 'OTP expired, request a new one');
     }
-    if (!sameCode(otp.code, code)) {
+    if (!sameCode(stored, code)) {
       throw badRequest('OTP_WRONG', 'Wrong OTP', { attemptsLeft: Math.max(0, MAX_ATTEMPTS - otp.attempts) });
     }
 

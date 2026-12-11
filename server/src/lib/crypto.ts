@@ -1,4 +1,4 @@
-// Field-level encryption for sensitive values at rest (seller bank account numbers).
+// Field-level encryption for sensitive values at rest (seller bank account numbers, login codes).
 // AES-256-GCM with a fresh random 96-bit IV per value; the auth tag makes any tampering detectable.
 // Stored format: "v1.<iv>.<tag>.<ciphertext>" (base64url parts). The version prefix leaves room for key rotation.
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
@@ -41,3 +41,6 @@ export function decryptField(key: string | Buffer, sealed: string, context: stri
 
 /** AAD context for a seller's bank account number. */
 export const sellerBankContext = (sellerId: string) => `seller-bank:${sellerId}`;
+
+/** AAD context for a pending login code (otp_codes.code). */
+export const otpContext = (phone: string) => `otp:${phone}`;

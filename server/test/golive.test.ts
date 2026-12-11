@@ -11,6 +11,7 @@ import { adminCli, NO_ACCOUNT_MESSAGE, parseAdminArgs, pgliteInUse, type CliIo }
 import { formatReport, parsePreflightArgs, PREFLIGHT_TIMEOUT_MS, preflightExitCode, runPreflight, type Check } from '../src/cli/preflight.ts';
 import { ConfigError, describeConfig, inspectConfig, loadConfig, POLICIES_UPDATED_AT, SERVER_ROOT } from '../src/config.ts';
 import { createDb, createTestDb, listMigrations, migrate, type Db, type TxQueryable } from '../src/db/index.ts';
+import { decryptField, otpContext } from '../src/lib/crypto.ts';
 import { uid } from '../src/lib/util.ts';
 import {
   createSmsSender,
@@ -278,7 +279,11 @@ describe('login codes by SMS through the API (go-live 1: routes/auth.ts)', () =>
        FROM otp_codes WHERE phone = $1`,
       ['9811122233'],
     );
-    expect(rows[0]).toEqual({ code, five_minutes: true });
+    // Stored sealed with DATA_ENCRYPTION_KEY and bound to the phone, never as the plain code.
+    expect(rows[0].five_minutes).toBe(true);
+    expect(rows[0].code).not.toContain(code);
+    expect(rows[0].code).toMatch(/^v1\./);
+    expect(decryptField(a.ctx.config.dataEncryptionKey, rows[0].code, otpContext('9811122233'))).toBe(code);
     expect(r.text).not.toContain(code);
     expect(logs.text()).not.toContain(code);
     const v = await a.call('POST', '/api/auth/otp/verify', null, { phone: '9811122233', code }, { remoteAddress: '203.0.113.50' });
@@ -293,6 +298,29 @@ describe('login codes by SMS through the API (go-live 1: routes/auth.ts)', () =>
     expect(gw.lastCode()).toBe('135790');
     const { rows } = await a.db.query(`SELECT attempts, expires_at > now() + interval '4 minutes' AS renewed FROM otp_codes WHERE phone = $1`, [phone]);
     expect(rows[0]).toEqual({ attempts: 1, renewed: true });
+  });
+
+  it('a resend only re-sends a code younger than its TTL: an older one is replaced, keeping its attempts', async () => {
+    const phone = '9811122288';
+    await a.db.query(
+      `INSERT INTO otp_codes (phone, code, expires_at, attempts, issued_at) VALUES ($1, '246802', now() + interval '1 minute', 2, now() - interval '6 minutes')`,
+      [phone],
+    );
+    expect((await request(phone)).status).toBe(200);
+    const texted = gw.lastCode()!;
+    expect(texted).toMatch(/^\d{6}$/);
+    expect(texted).not.toBe('246802');
+    const { rows } = await a.db.query(
+      `SELECT code, attempts, issued_at > now() - interval '1 minute' AS reissued, expires_at > now() + interval '4 minutes' AS renewed FROM otp_codes WHERE phone = $1`,
+      [phone],
+    );
+    expect(rows[0]).toMatchObject({ attempts: 2, reissued: true, renewed: true });
+    expect(decryptField(a.ctx.config.dataEncryptionKey, rows[0].code, otpContext(phone))).toBe(texted);
+    // The replaced code no longer logs in; the new one does.
+    const old = await a.call('POST', '/api/auth/otp/verify', null, { phone, code: '246802' }, { remoteAddress: '203.0.113.50' });
+    expect(old.body.code).toBe('OTP_WRONG');
+    const ok = await a.call('POST', '/api/auth/otp/verify', null, { phone, code: texted }, { remoteAddress: '203.0.113.50' });
+    expect(ok.status).toBe(200);
   });
 
   it('answers 502 SMS_FAILED when the gateway refuses, logging the provider and status but never the code', async () => {
@@ -320,7 +348,8 @@ describe('login codes by SMS through the API (go-live 1: routes/auth.ts)', () =>
     expect(log).not.toContain(PROD.MSG91_AUTH_KEY);
     expect(r.text).not.toContain(code);
     // The code stays (a slow text may still arrive; the retry resends the same code), behind the usual cooldown.
-    expect((await a.db.query('SELECT code FROM otp_codes WHERE phone = $1', [phone])).rows[0].code).toBe(code);
+    const kept = (await a.db.query('SELECT code FROM otp_codes WHERE phone = $1', [phone])).rows[0].code;
+    expect(decryptField(a.ctx.config.dataEncryptionKey, kept, otpContext(phone))).toBe(code);
     expect((await request(phone)).status).toBe(429);
   });
 
