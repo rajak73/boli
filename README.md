@@ -112,8 +112,9 @@ server/  (Node + Express 5 + Socket.IO)                         LiveKit server /
 ## Tests
 
 ```bash
-npm test                      # server: ~395 tests (PGlite; CI also runs them on Postgres 16)
-(cd web && npx vitest run)    # web: ~540 tests, incl. full-stack tests against the real server in-process
+npm test                      # server then web (~400 + ~545 tests)
+npm run test:server           # server only (PGlite; set TEST_DATABASE_URL for Postgres; CI runs both)
+npm run test:web              # web only, incl. full-stack tests against the real server in-process
 npm run typecheck
 ```
 

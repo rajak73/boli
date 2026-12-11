@@ -58,8 +58,7 @@ jobs:
           TEST_DATABASE_URL: ''
 
       - name: Web tests
-        run: npx vitest run
-        working-directory: web
+        run: npm test -w web
 
       - name: Build the web app
         run: npm run build
