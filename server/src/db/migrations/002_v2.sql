@@ -48,7 +48,7 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS cancel_reason TEXT;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS cancelled_by TEXT;
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'orders_refunded_range') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'orders_refunded_range' AND conrelid = 'orders'::regclass) THEN
     ALTER TABLE orders ADD CONSTRAINT orders_refunded_range CHECK (refunded_paise >= 0 AND refunded_paise <= total_paise);
   END IF;
 END $$;
