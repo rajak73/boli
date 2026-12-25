@@ -1,5 +1,6 @@
 import { Link } from 'react-router';
 import { plural, rating, rupees, when } from '../lib/format';
+import { RemindButton } from './RemindButton';
 import { Badge, LiveBadge, ShareButton, Thumb } from './ui';
 
 export interface ShowCardData {
@@ -32,7 +33,8 @@ export function priceLine(s: Pick<ShowCardData, 'minPricePaise' | 'lotCount'>) {
   return s.minPricePaise != null && s.minPricePaise > 0 ? `From ${rupees(s.minPricePaise)} · ${items}` : items;
 }
 
-export function ShowCard({ s, wide }: { s: ShowCardData; wide?: boolean }) {
+/** `reminded` (scheduled shows only) adds a one-tap Remind me under the card. */
+export function ShowCard({ s, wide, reminded }: { s: ShowCardData; wide?: boolean; reminded?: boolean }) {
   const live = s.status === 'live';
   const started = !live && new Date(s.scheduledAt).getTime() <= Date.now();
   const price = priceLine(s);
@@ -59,6 +61,7 @@ export function ShowCard({ s, wide }: { s: ShowCardData; wide?: boolean }) {
         </div>
       </Link>
       <ShareButton className="absolute right-2 top-2" title={s.title} text={showShareText(s)} url={`/show/${s.id}`} label={`Share ${s.title}`} />
+      {reminded !== undefined && !live && <RemindButton show={s} reminded={reminded} />}
     </div>
   );
 }

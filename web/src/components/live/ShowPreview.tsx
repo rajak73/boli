@@ -6,6 +6,7 @@ import { useAuth } from '../../lib/auth';
 import { rating, rupees, when } from '../../lib/format';
 import type { LiveShow } from '../../lib/useLiveShow';
 import { usePushPrompt } from '../PushPrompt';
+import { useReminder } from '../RemindButton';
 import { SaveLotButton } from '../SaveLotButton';
 import { useToast } from '../toast';
 import { Avatar, Badge, Button, ShareButton, Thumb, TopBar } from '../ui';
@@ -33,9 +34,9 @@ export function ShowPreview({
   const ended = show.status === 'ended' || show.status === 'cancelled';
   const isHost = !!me && me.id === show.sellerId;
   const loginPath = `/login?next=${encodeURIComponent(`/show/${show.id}`)}`;
-  const [reminded, setReminded] = useState(show.reminded);
+  const reminder = useReminder(show, show.reminded);
   const [following, setFollowing] = useState(show.isFollowing);
-  const [busy, setBusy] = useState<'remind' | 'follow' | null>(null);
+  const [followBusy, setFollowBusy] = useState(false);
   const [detailsId, setDetailsId] = useState<string | null>(null);
   const [autoTarget, setAutoTarget] = useState<AutoBidTarget | null>(null);
   const [autoBusy, setAutoBusy] = useState(false);
@@ -53,30 +54,9 @@ export function ShowPreview({
     return false;
   };
 
-  const remind = async () => {
-    if (busy || needLogin()) return;
-    setBusy('remind');
-    try {
-      if (reminded) {
-        await del(`/shows/${show.id}/remind`);
-        setReminded(false);
-      } else {
-        await post(`/shows/${show.id}/remind`);
-        setReminded(true);
-        toast({ text: 'We’ll notify you when this show goes live', tone: 'good' });
-        // Interest just shown: the moment to offer push (never on first load).
-        offerPush({ kind: 'remind', showTitle: show.title, storeName: show.storeName });
-      }
-    } catch (e) {
-      toast({ text: friendlyError(e), tone: 'bad' });
-    } finally {
-      setBusy(null);
-    }
-  };
-
   const follow = async () => {
-    if (busy || needLogin()) return;
-    setBusy('follow');
+    if (followBusy || needLogin()) return;
+    setFollowBusy(true);
     try {
       const r = following
         ? await del<{ following: boolean }>(`/sellers/${show.sellerId}/follow`)
@@ -86,7 +66,7 @@ export function ShowPreview({
     } catch (e) {
       toast({ text: friendlyError(e), tone: 'bad' });
     } finally {
-      setBusy(null);
+      setFollowBusy(false);
     }
   };
 
@@ -166,7 +146,7 @@ export function ShowPreview({
             <button
               type="button"
               onClick={follow}
-              disabled={busy === 'follow'}
+              disabled={followBusy}
               aria-pressed={following}
               className={`tap-44 relative shrink-0 rounded-full px-3 py-1.5 text-xs font-bold disabled:opacity-60 ${following ? 'bg-white/10' : 'bg-brand-strong'}`}
             >
@@ -176,8 +156,8 @@ export function ShowPreview({
         </div>
         {show.description && <p className="whitespace-pre-line text-sm text-white/80">{show.description}</p>}
         {!ended && !isHost && (
-          <Button className="w-full" size="lg" variant={reminded ? 'secondary' : 'primary'} loading={busy === 'remind'} onClick={remind}>
-            {reminded ? '🔔 Reminder set' : '🔔 Remind me'}
+          <Button className="w-full" size="lg" variant={reminder.reminded ? 'secondary' : 'primary'} loading={reminder.busy} onClick={reminder.toggle}>
+            {reminder.reminded ? '🔔 Reminder set' : '🔔 Remind me'}
           </Button>
         )}
         {isHost && !ended && (
