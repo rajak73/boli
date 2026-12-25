@@ -3,15 +3,14 @@
 // address, money) and then places the bid they tapped, if that lot is still running and the amount is
 // still enough. The steps come from bidReady.ts; this file only draws them.
 import { useEffect, useRef, useState, type ComponentType, type FormEvent } from 'react';
-import { ApiError, friendlyError, patch, post, tokenStore } from '../../lib/api';
+import { ApiError, friendlyError, patch, tokenStore } from '../../lib/api';
 import { useAuth, type Address } from '../../lib/auth';
-import { isIndianMobile, normalizeIndianPhone, rupees } from '../../lib/format';
-import { TERMS_VERSION } from '../../lib/platform';
+import { normalizeIndianPhone, rupees } from '../../lib/format';
 import { reconnectSocket } from '../../lib/socket';
 import type { LotState } from '../../lib/useLiveShow';
 import { AddressForm } from '../AddressForm';
-import { ConsentLine } from '../ConsentLine';
-import { Button, Field, Input, Sheet, Spinner } from '../ui';
+import { PhoneOtpForm } from '../PhoneOtpForm';
+import { Button, Field, InlineError, Input, Sheet, Spinner } from '../ui';
 import {
   completeStep,
   missingSteps,
@@ -27,8 +26,6 @@ import {
 import { LotStrip } from './LotStrip';
 import { TopUpForm } from './TopUpForm';
 
-/** Seconds before "Resend OTP" unlocks (the server's per-phone cooldown). */
-const RESEND_SECONDS = 30;
 const HANDLE_RE = /^[a-z0-9_]{3,20}$/;
 /** Above ordinary sheets and confirm sheets (55), below toasts (60). */
 const LAYER = 57;
@@ -195,7 +192,7 @@ export function BidReadySheet({
           {authLoading || (authError && !me) ? 'Checking your account…' : !connected ? 'Connecting to the show…' : bid ? `Placing your bid of ${rupees(bid.amount)}…` : 'Almost there…'}
         </div>
       ) : step === 'login' ? (
-        <LoginStep onDone={() => finish('login')} />
+        <PhoneOtpForm onLoggedIn={() => finish('login')} />
       ) : step === 'profile' ? (
         <ProfileStep onDone={() => finish('profile')} />
       ) : step === 'address' ? (
@@ -204,140 +201,6 @@ export function BidReadySheet({
         <FundsStep need={st.funds} onDone={() => finish('funds')} onBusyChange={setBusy} />
       ) : null}
     </Sheet>
-  );
-}
-
-function InlineError({ text }: { text: string | null }) {
-  if (!text) return null;
-  return (
-    <p role="alert" className="text-sm text-bad">
-      {text}
-    </p>
-  );
-}
-
-/** Phone + OTP, inside the sheet. A new account lands on the profile step next. */
-function LoginStep({ onDone }: { onDone: () => void }) {
-  const { login } = useAuth();
-  const [phone, setPhone] = useState('');
-  const [code, setCode] = useState('');
-  const [stage, setStage] = useState<'phone' | 'otp'>('phone');
-  const [hint, setHint] = useState<string | undefined>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [resendAt, setResendAt] = useState(0);
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (stage !== 'otp' || now >= resendAt) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [stage, now, resendAt]);
-
-  const phoneError = phone.length > 0 && !/^[6-9]/.test(phone) ? 'Indian mobile numbers start with 6, 7, 8 or 9' : null;
-  const wait = Math.max(0, Math.ceil((resendAt - now) / 1000));
-
-  const request = async (e?: FormEvent, resend = false) => {
-    e?.preventDefault();
-    if (!isIndianMobile(phone) || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await post<{ devHint?: string; resendAfterSeconds?: number }>('/auth/otp/request', { phone });
-      setHint(r.devHint);
-      setStage('otp');
-      if (resend) setCode('');
-      setNow(Date.now());
-      setResendAt(Date.now() + (r.resendAfterSeconds ?? RESEND_SECONDS) * 1000);
-    } catch (err) {
-      const retry = err instanceof ApiError ? Number(err.data?.retryAfterSeconds ?? 0) : 0;
-      if (retry > 0) {
-        setNow(Date.now());
-        setResendAt(Date.now() + retry * 1000);
-      }
-      setError(friendlyError(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const verify = async (e: FormEvent) => {
-    e.preventDefault();
-    if (code.length !== 6 || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await post<{ token: string }>('/auth/otp/verify', { phone, code, acceptedTermsVersion: TERMS_VERSION });
-      const m = await login(r.token);
-      if (m) onDone();
-      else setError('You’re logged in, but we can’t reach Boli right now. We’ll keep trying.');
-    } catch (err) {
-      setError(friendlyError(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (stage === 'phone') {
-    return (
-      <form className="space-y-3" onSubmit={request} noValidate>
-        <div className="flex items-center gap-2">
-          <span className="rounded-xl border border-line bg-panel-2 px-3.5 py-3 text-muted" aria-hidden="true">
-            +91
-          </span>
-          <Input
-            type="tel"
-            inputMode="numeric"
-            autoComplete="tel-national"
-            aria-label="Mobile number"
-            aria-invalid={!!phoneError}
-            placeholder="Mobile number"
-            value={phone}
-            onChange={(e) => setPhone(normalizeIndianPhone(e.target.value))}
-          />
-        </div>
-        <InlineError text={phoneError ?? error} />
-        <Button type="submit" className="w-full" size="lg" loading={busy} disabled={!isIndianMobile(phone)}>
-          Get OTP
-        </Button>
-        <p className="text-center text-xs text-muted">We’ll text you a 6-digit code. No password needed.</p>
-        <ConsentLine />
-      </form>
-    );
-  }
-  return (
-    <form className="space-y-3" onSubmit={verify} noValidate>
-      <p className="text-sm text-muted">Enter the 6-digit code sent to +91 {phone}</p>
-      <Input
-        inputMode="numeric"
-        autoFocus
-        autoComplete="one-time-code"
-        aria-label="6-digit OTP"
-        placeholder="••••••"
-        maxLength={6}
-        className="text-center text-2xl tracking-[0.5em]"
-        value={code}
-        onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-      />
-      {hint && <p className="text-center text-xs text-gold">{hint}</p>}
-      <InlineError text={error} />
-      <Button type="submit" className="w-full" size="lg" loading={busy} disabled={code.length !== 6}>
-        Verify & continue
-      </Button>
-      <div className="flex items-center justify-between text-sm">
-        <button type="button" className="py-2 text-muted" onClick={() => (setStage('phone'), setCode(''), setError(null))}>
-          Change number
-        </button>
-        {wait > 0 ? (
-          <span className="py-2 text-muted">Resend OTP in {wait}s</span>
-        ) : (
-          <button type="button" className="py-2 font-semibold text-brand disabled:opacity-50" disabled={busy} onClick={() => void request(undefined, true)}>
-            Resend OTP
-          </button>
-        )}
-      </div>
-      <ConsentLine />
-    </form>
   );
 }
 

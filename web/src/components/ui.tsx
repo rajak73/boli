@@ -129,6 +129,16 @@ export function Field({ label, hint, error, children }: { label: string; hint?: 
   );
 }
 
+/** An error under a form, read out as soon as it shows. */
+export function InlineError({ id, text }: { id?: string; text: string | null }) {
+  if (!text) return null;
+  return (
+    <p id={id} role="alert" className="text-sm text-bad">
+      {text}
+    </p>
+  );
+}
+
 const inputCls = 'w-full rounded-xl border border-line bg-panel-2 px-3.5 py-3 outline-none focus:border-brand placeholder:text-muted/60 aria-[invalid=true]:border-bad';
 export const Input = (p: InputHTMLAttributes<HTMLInputElement>) => {
   const msg = useContext(FieldMessage);

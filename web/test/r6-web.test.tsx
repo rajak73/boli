@@ -1,8 +1,10 @@
 // Round 6 (web): the seller's show recap and the login challenge (docs/round-6.md). Scripted fake API (w3-kit).
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { createMemoryRouter, Outlet, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadTurnstile, resetTurnstileLoader, TURNSTILE_SCRIPT, type TurnstileApi } from '../src/components/Challenge';
+import { BidReadySheet } from '../src/components/live/BidReadySheet';
 import { duration, recapOf, ShowRecap } from '../src/components/seller/ShowRecap';
 import { ToastProvider } from '../src/components/toast';
 import { AuthProvider } from '../src/lib/auth';
@@ -156,7 +158,7 @@ describe('the login challenge', () => {
     return { rendered, removed };
   }
 
-  const mountLogin = () =>
+  const mount = (path = '/login', element: ReactElement = <Login />) =>
     render(
       <RouterProvider
         router={createMemoryRouter(
@@ -169,10 +171,10 @@ describe('the login challenge', () => {
                   </AuthProvider>
                 </ToastProvider>
               ),
-              children: [{ path: '/login', element: <Login /> }, { path: '*', element: <div>elsewhere</div> }],
+              children: [{ path, element }, { path: '*', element: <div>elsewhere</div> }],
             },
           ],
-          { initialEntries: ['/login'] },
+          { initialEntries: [path] },
         )}
       />,
     );
@@ -187,7 +189,7 @@ describe('the login challenge', () => {
     api.on('POST', '/auth/otp/request', (call: any) =>
       call.body.captchaToken === 'tok-1' ? { resendAfterSeconds: 30 } : new Fail(403, 'CAPTCHA_REQUIRED', "Confirm you're a person to get a code.", { siteKey: 'site-key-1' }),
     );
-    mountLogin();
+    mount();
     await askForCode();
     expect(await screen.findByLabelText('6-digit OTP')).toBeTruthy();
     const sent = api.sent('POST', '/auth/otp/request');
@@ -204,7 +206,7 @@ describe('the login challenge', () => {
       if (call.body.captchaToken) return new Fail(403, 'CAPTCHA_FAILED', "That check didn't go through. Try it once more.", { siteKey: 'k' });
       return new Fail(403, 'CAPTCHA_REQUIRED', "Confirm you're a person to get a code.", { siteKey: 'k' });
     });
-    mountLogin();
+    mount();
     await askForCode();
     expect(await screen.findByText("That check didn't go through. Try it once more.")).toBeTruthy();
     expect(await screen.findByLabelText('6-digit OTP')).toBeTruthy();
@@ -215,7 +217,7 @@ describe('the login challenge', () => {
   it('offers a retry when the check cannot run', async () => {
     const widget = fakeTurnstile([], { fail: true });
     api.on('POST', '/auth/otp/request', new Fail(403, 'CAPTCHA_REQUIRED', 'Check', { siteKey: 'k' }));
-    mountLogin();
+    mount();
     await askForCode();
     expect(await screen.findByText("The check couldn't run. Check your connection and try again.")).toBeTruthy();
     // While the check shows, "Get OTP" waits for it (a request without an answer would only drop the check).
@@ -223,6 +225,31 @@ describe('the login challenge', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(widget.rendered).toHaveLength(2));
     expect(api.sent('POST', '/auth/otp/request')).toHaveLength(1); // no code request without an answer
+  });
+
+  it('the in-room login sheet shows the check too, and sends its answer', async () => {
+    const widget = fakeTurnstile(['tok-room']);
+    api.on('POST', '/auth/otp/request', (call: any) =>
+      call.body.captchaToken === 'tok-room' ? { resendAfterSeconds: 30 } : new Fail(403, 'CAPTCHA_REQUIRED', "Confirm you're a person to get a code.", { siteKey: 'site-key-1' }),
+    );
+    mount(
+      '/show/s-1',
+      <BidReadySheet
+        open
+        intent={{ kind: 'action', label: 'follow', needs: 'login' }}
+        initial={{ funds: null, forced: [] }}
+        lot={null}
+        connected={false}
+        isHost={false}
+        onBid={async () => 'ok'}
+        onClose={() => undefined}
+      />,
+    );
+    const sheet = await screen.findByRole('dialog', { name: 'Log in to follow' });
+    await askForCode();
+    expect(await within(sheet).findByLabelText('6-digit OTP')).toBeTruthy();
+    expect(api.sent('POST', '/auth/otp/request').map((c) => c.body)).toEqual([{ phone: '9000000002' }, { phone: '9000000002', captchaToken: 'tok-room' }]);
+    expect(widget.rendered.map((r) => r.sitekey)).toEqual(['site-key-1']);
   });
 
   it('loads Cloudflare\'s script once, and can retry a failed load', async () => {
