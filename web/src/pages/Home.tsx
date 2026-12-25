@@ -11,6 +11,10 @@ import { usePageTitle } from '../lib/title';
 interface HomeData {
   live: ShowCardData[];
   upcoming: ShowCardData[];
+  /** Live and upcoming shows from sellers the buyer follows (logged in only). */
+  following?: ShowCardData[];
+  /** Ids of the shows the buyer set a reminder for. */
+  reminded?: string[];
   startingAtOne: { id: string; title: string; imageUrl: string | null; startPricePaise: number; showId: string; showStatus: string; scheduledAt: string; storeName: string }[];
 }
 
@@ -23,6 +27,7 @@ export function Home() {
   const [error, setError] = useState<unknown>(null);
   const seq = useRef(0);
   usePageTitle(null);
+  const reminded = (id: string) => !!data?.reminded?.includes(id);
 
   const load = useCallback(async () => {
     const my = ++seq.current;
@@ -88,6 +93,15 @@ export function Home() {
       ) : (
         <div className="space-y-7 pb-6">
           {error ? <div className="px-4"><ErrorState compact title="Couldn’t refresh. Showing earlier results." onRetry={load} /></div> : null}
+          {!!data.following?.length && (
+            <section>
+              <h2 className="mb-3 px-4 text-lg font-bold">⭐ From sellers you follow</h2>
+              <div className="no-scrollbar flex gap-3 overflow-x-auto px-4">
+                {data.following.map((s) => <ShowCard key={s.id} s={s} reminded={reminded(s.id)} />)}
+              </div>
+            </section>
+          )}
+
           <section className="px-4">
             <h2 className="mb-3 flex items-center gap-2 text-lg font-bold">🔴 Live now</h2>
             {data.live.length ? (
@@ -122,7 +136,7 @@ export function Home() {
             <h2 className="mb-3 px-4 text-lg font-bold">📅 Upcoming shows</h2>
             {data.upcoming.length ? (
               <div className="no-scrollbar flex gap-3 overflow-x-auto px-4">
-                {data.upcoming.map((s) => <ShowCard key={s.id} s={s} />)}
+                {data.upcoming.map((s) => <ShowCard key={s.id} s={s} reminded={reminded(s.id)} />)}
               </div>
             ) : (
               <Empty icon="📅" title="Nothing scheduled yet" />

@@ -255,6 +255,18 @@ describe('discovery, watchlist and bid history (BUYER_UX-9, FLOWS-6, FLOWS-7, SE
     await a.db.query('UPDATE lots SET start_price_paise = 100 WHERE id = $1', [camaro.id]);
   });
 
+  it('home: shows from followed sellers, and the reminders set', async () => {
+    const home = (await a.call('GET', '/api/home', rohan)).body;
+    expect(home.following.map((s: any) => s.id)).toEqual([dadaShow]); // rohan follows Diecast Dada only
+    expect(home.following[0]).toMatchObject({ storeName: 'Diecast Dada', viewers: 0 });
+    expect((await a.call('GET', '/api/home?category=trading_cards', rohan)).body.following).toEqual([]);
+    expect((await a.call('GET', '/api/home')).body.following).toEqual([]);
+
+    await a.call('POST', `/api/shows/${dadaShow}/remind`, rohan);
+    expect((await a.call('GET', '/api/home', rohan)).body.reminded).toEqual([dadaShow]);
+    await a.call('DELETE', `/api/shows/${dadaShow}/remind`, rohan);
+  });
+
   it('hides suspended and banned sellers, and never exposes the instagram field', async () => {
     const cardWali = await a.userId('card_wali');
     expect((await a.call('GET', `/api/sellers/${cardWali}`)).body.instagram).toBeUndefined();
