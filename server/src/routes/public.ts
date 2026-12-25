@@ -93,7 +93,7 @@ export function publicRoutes(ctx: Ctx, deps: { limiter: RateLimiter }) {
       `SELECT l.id, l.title, l.image_url, l.start_price_paise, l.type, sh.id AS show_id, sh.status AS show_status,
               sh.scheduled_at, s.store_name
        FROM lots l JOIN shows sh ON sh.id = l.show_id JOIN sellers s ON s.user_id = sh.seller_id JOIN users su ON su.id = s.user_id
-       WHERE l.status = 'pending' AND l.type <> 'buy_now' AND l.start_price_paise <= 1000
+       WHERE l.status = 'pending' AND l.type <> 'buy_now' AND l.start_price_paise = 100
          AND sh.status IN ('live','scheduled') AND ${NOT_STALE} AND ${VISIBLE_SELLER} ${catFilter}
        ORDER BY sh.status = 'live' DESC, sh.scheduled_at ASC LIMIT 20`, params);
     let reminded: string[] = [];

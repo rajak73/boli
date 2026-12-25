@@ -246,6 +246,15 @@ describe('discovery, watchlist and bid history (BUYER_UX-9, FLOWS-6, FLOWS-7, SE
     await a.db.query(`UPDATE shows SET scheduled_at = now() + interval '1 day' WHERE id = $1`, [pk]);
   });
 
+  it('home: "Starting at ₹1" holds only ₹1 starts', async () => {
+    const camaro = lots.find((l) => l.start_price_paise === 100 && l.type === 'auction');
+    const cheap = async () => (await a.call('GET', '/api/home', rohan)).body.startingAtOne.map((l: any) => l.id);
+    expect(await cheap()).toContain(camaro.id);
+    await a.db.query('UPDATE lots SET start_price_paise = 500 WHERE id = $1', [camaro.id]); // ₹5
+    expect(await cheap()).not.toContain(camaro.id);
+    await a.db.query('UPDATE lots SET start_price_paise = 100 WHERE id = $1', [camaro.id]);
+  });
+
   it('hides suspended and banned sellers, and never exposes the instagram field', async () => {
     const cardWali = await a.userId('card_wali');
     expect((await a.call('GET', `/api/sellers/${cardWali}`)).body.instagram).toBeUndefined();
