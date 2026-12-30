@@ -101,8 +101,8 @@ server/  (Node + Express 5 + Socket.IO)                         LiveKit server /
   ├─ services/wallet.ts    ← balance / holds / top-ups
   ├─ services/orders.ts    ← bundled orders, escrow release, refunds
   ├─ services/jobs.ts      ← escrow release, late shipping, auto-delivery
-  ├─ routes/*              ← auth, me, public, wallet, orders, seller, admin, uploads
-  └─ db/schema.sql         ← Postgres schema (PGlite in dev, Postgres in prod)
+  ├─ routes/*              ← auth, me, public, wallet, withdrawals, orders, seller, admin, uploads, reports
+  └─ db/migrations/        ← Postgres schema as numbered migrations, run at boot (PGlite in dev, Postgres in prod)
 ```
 
 - **Money** is stored as integer paise everywhere. Balances come only from the ledger.
@@ -153,7 +153,7 @@ See [.env.example](.env.example). All optional for local dev.
 
 **Start here: [docs/GO-LIVE.md](docs/GO-LIVE.md).** It's the step-by-step guide: the registrations and accounts only the founder can do, one settings file, one deploy command, verification, a dry run and running it afterwards.
 
-In short: one Linux server runs `deploy/deploy.sh`, which builds the Docker image (API + Socket.IO + web app in one process), checks every setting (`npm run preflight`), starts it behind Caddy (automatic HTTPS) with managed Postgres, and smoke-tests the live site (`scripts/smoke.mjs`). Settings live in `deploy/production.env` (template: `deploy/production.env.example`; secrets come from `scripts/generate-secrets.mjs`). CI builds and boots the same image on every push.
+In short: one Linux server runs `deploy/deploy.sh`, which builds the Docker image (API + Socket.IO + web app in one process), checks every setting (`npm run preflight -w server`), starts it behind Caddy (automatic HTTPS) with managed Postgres, and smoke-tests the live site (`scripts/smoke.mjs`). Settings live in `deploy/production.env` (template: `deploy/production.env.example`; secrets come from `scripts/generate-secrets.mjs`). CI builds and boots the same image on every push to `main` and on every pull request.
 
 Run exactly **one** app process per database. Live auctions are owned by a single engine, so use stop-then-start deploys (Compose does this).
 

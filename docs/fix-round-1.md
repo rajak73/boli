@@ -1,5 +1,7 @@
 # Fix round 1 (after the v2 rewrite)
 
+> A record of the plan as written at the time; it is not kept up to date. The migrate script it asks for lives in `server/src/migrate.ts` (`npm run migrate -w server`), and admins are made with `npm run admin -w server -- grant <phone>`.
+
 Source of truth for every item: `docs/fix-verification-2026-11-12.md`. Search for the audit ID
 (e.g. `### MONEY-7:`) or the new-bug title. Background audit: `docs/audit-2026-11.md`.
 
