@@ -50,7 +50,7 @@ Run `npm run dev -w web -- --host` and open `http://<your-laptop-ip>:5173` on th
 
 **Buyers**
 - Phone OTP login, onboarding (18+ confirmation, interests, delivery address). Optional security check (Cloudflare Turnstile) only when one number gets code requests from several networks
-- Home: live now, "Starting at ₹1", upcoming shows, category filter, search
+- Home: shows from sellers you follow, live now, "Starting at ₹1", upcoming shows with one-tap Remind me, category filter, search
 - **Live room**: video, real-time bidding with a server-synced countdown, custom bids, max bids, late-bid protection, sudden death, chat, Buy Now, "You won!" moment, outbid flash, reactions, an Up next card between lots
 - **Bid without leaving the room**: log in, set a handle and 18+, add an address and top up in a sheet over the video, then the tapped bid goes in. The real cost is shown up front ("+₹79 shipping once", then "Shipping paid ✓").
 - Wallet: top-up (Razorpay or dev), money held while you're the top bidder, history

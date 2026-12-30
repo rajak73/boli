@@ -93,15 +93,19 @@ export function publicRoutes(ctx: Ctx, deps: { limiter: RateLimiter }) {
       `SELECT l.id, l.title, l.image_url, l.start_price_paise, l.type, sh.id AS show_id, sh.status AS show_status,
               sh.scheduled_at, s.store_name
        FROM lots l JOIN shows sh ON sh.id = l.show_id JOIN sellers s ON s.user_id = sh.seller_id JOIN users su ON su.id = s.user_id
-       WHERE l.status = 'pending' AND l.type <> 'buy_now' AND l.start_price_paise <= 1000
+       WHERE l.status = 'pending' AND l.type <> 'buy_now' AND l.start_price_paise = 100
          AND sh.status IN ('live','scheduled') AND ${NOT_STALE} AND ${VISIBLE_SELLER} ${catFilter}
        ORDER BY sh.status = 'live' DESC, sh.scheduled_at ASC LIMIT 20`, params);
-    let reminded: string[] = [];
-    if (req.user) {
-      const { rows } = await ctx.db.query('SELECT show_id FROM show_reminders WHERE user_id = $1', [req.user.id]);
-      reminded = rows.map((x) => x.show_id);
-    }
-    res.json({ live: withViewers(live), upcoming: withViewers(upcoming), startingAtOne: camel(cheap), reminded });
+    const following = req.user
+      ? (await ctx.db.query(
+          `${SHOW_CARD_SQL} WHERE sh.status IN ('live','scheduled') AND ${NOT_STALE} AND ${VISIBLE_SELLER} ${catFilter}
+             AND sh.seller_id IN (SELECT seller_id FROM follows WHERE follower_id = $${params.length + 1})
+           ORDER BY sh.status = 'live' DESC, sh.scheduled_at ASC LIMIT 20`, [...params, req.user.id])).rows
+      : [];
+    const reminded = req.user
+      ? (await ctx.db.query('SELECT show_id FROM show_reminders WHERE user_id = $1', [req.user.id])).rows.map((x) => x.show_id)
+      : [];
+    res.json({ live: withViewers(live), upcoming: withViewers(upcoming), following: withViewers(following), startingAtOne: camel(cheap), reminded });
   });
 
   r.get('/search', auth.optional, byUserAndIp('search', 60, 600, 60_000), async (req, res) => {
